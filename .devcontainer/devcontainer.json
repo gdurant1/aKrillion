@@ -1,0 +1,40 @@
+{
+    "name": "aKrillion (Wager Platformer)",
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+
+    // Installs the libraries, downloads BRIDGES, and builds the server once,
+    // when the Codespace is created. Rerun it by hand with:
+    //   bash .devcontainer/setup.sh
+    "postCreateCommand": "bash .devcontainer/setup.sh",
+
+    "forwardPorts": [8080],
+    "portsAttributes": {
+        "8080": {
+            "label": "Game",
+            "onAutoForward": "openBrowser"
+        }
+    },
+
+    // Shown on the "New with options" page when creating a Codespace.
+    // All three are optional: the game runs without them.
+    "secrets": {
+        "ANTHROPIC_API_KEY": {
+            "description": "Live dialogue for the HOUSE character. Without it HOUSE uses canned lines.",
+            "documentationUrl": "https://console.anthropic.com"
+        },
+        "BRIDGES_USER_ID": {
+            "description": "Your BRIDGES user name, for the end-of-game visualizations.",
+            "documentationUrl": "https://bridgesuncc.github.io"
+        },
+        "BRIDGES_API_KEY": {
+            "description": "Your BRIDGES API key (click your profile name after logging in).",
+            "documentationUrl": "https://bridgesuncc.github.io"
+        }
+    },
+
+    "customizations": {
+        "vscode": {
+            "extensions": ["ms-vscode.cpptools"]
+        }
+    }
+}
