@@ -1,10 +1,10 @@
-# Blueprint: game_state.h and game.js
+# Blueprint: gameState.h and game.js
 
 Blueprint only, no code. Money is whole dollars everywhere (no cents). Any decimal result is rounded down.
 
 ---
 
-## game_state.h (Part 1, header-only)
+## gameState.h (Part 1, header-only)
 
 Holds everything the server remembers about one player's game. The browser never sees the hidden mines.
 
@@ -45,7 +45,7 @@ Holds everything the server remembers about one player's game. The browser never
 **Checkpoint, death, exit**
 - **reachCheckpoint():** pay the reward (wager divided by odds, with the house edge, rounded down to a whole dollar, capped at the money limit). Add it to money, record the last-stretch facts, move the checkpoint, raise the level, set phase to checkpoint, get the new odds, add a history point. Returns the reward.
 - **die():** the wager is already taken, so it is lost. Record the last-stretch facts, add a death, put the position back at the last checkpoint, add a history point. If money is $0, set game over; otherwise go back to the wager phase at the same level.
-- **exitGame():** allowed only at a checkpoint. Save money as the final score and set phase to exited.
+- **exitGame():** allowed at a checkpoint, or right after a death while the player still has money. Save money as the final score and set phase to exited.
 - **isGameOver():** true when money is $0.
 - **recordHistory():** add the current level, odds and money to the history list.
 
@@ -134,7 +134,7 @@ Draws the game, plays animation and sound, and handles the keyboard. It never ca
 - **handleAction(action):** ignore keys while the input is locked, then call the jump or forward function.
 - **resolveOutcome(result):** choose what happens next: continue, checkpoint, died or game over.
 - **handleCheckpoint(result):** play the reward, show the LLM line, then show Continue or Exit.
-- **handleDeath():** update the HUD, show the LLM line, respawn at the last checkpoint, then ask for a new wager.
+- **handleDeath():** update the HUD, show the LLM line, respawn at the last checkpoint, then show Continue or Exit.
 - **handleGameOver(result):** show the last LLM line, then the results screen with a score of $0 (not saved) and the BRIDGES links.
 
 ### Input and start-up

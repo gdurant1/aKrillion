@@ -25,7 +25,7 @@ using namespace std;
 // ---------------------------------------------------------------------------
 
 enum class gamePhase { wagering, playing, checkpoint, gameOver, exited };
-enum class playerAction { forward, up };
+enum class playerAction { forward, up, land };
 enum class moveKind { none, walk, hop, jumpOver };
 enum class outcomeKind { keepPlaying, checkpoint, died, gameOver };
 
@@ -112,7 +112,7 @@ inline string toString(outcomeKind outcome) {
     return "continue";
 }
 
-// Turns "forward" or "up" into an action. Returns false if the text is neither.
+// Turns "forward", "up" or "land" into an action. Returns false for anything else.
 inline bool actionFromString(const string& text, playerAction& action) {
     if (text == "forward") {
         action = playerAction::forward;
@@ -120,6 +120,10 @@ inline bool actionFromString(const string& text, playerAction& action) {
     }
     if (text == "up") {
         action = playerAction::up;
+        return true;
+    }
+    if (text == "land") {
+        action = playerAction::land;
         return true;
     }
     return false;
@@ -203,10 +207,12 @@ public:
     double odds = 0.0;                  // survival odds of the next stretch
     long long finalScore = 0;
     vector<historyPoint> history;
+    probability::dpCache dp;            // this game's DP table (for the odds and BRIDGES)
 
     // Facts for the LLM
     int deaths = 0;
     int checkpointsReached = 0;
+    bool justDied = false;              // true from a death until the next wager (exit is allowed then)
     long long lastWager = 0;
     double lastOdds = 0.0;
     bool lastWon = false;
@@ -232,9 +238,11 @@ public:
         checkpointPosition = 0;
         finalScore = 0;
         history.clear();
+        dp.clear();
         squares.clear();
         deaths = 0;
         checkpointsReached = 0;
+        justDied = false;
         lastWager = 0;
         lastOdds = 0.0;
         lastWon = false;
@@ -246,7 +254,7 @@ public:
         phase = gamePhase::wagering;
         wagerAmount = 0;
         upPressed = false;
-        odds = clampProbability(probability::stretchSurvival(level));
+        odds = clampProbability(probability::stretchSurvival(dp, level));
     }
 
     // Returns "" if the wager is accepted, otherwise the reason it was refused.
@@ -262,6 +270,7 @@ public:
         }
         money = money - amount;
         wagerAmount = amount;
+        justDied = false;
         squares = probability::rollStretch(level, rng);
         upPressed = false;
         phase = gamePhase::playing;
@@ -283,6 +292,14 @@ public:
             upPressed = true;
             jumpEnds = steadyClock::now() + chrono::milliseconds(wager::JUMP_WINDOW_MS);
             result.move = moveKind::hop;
+            return result;
+        }
+
+        // Land: the browser shows the player back on the ground, so the jump
+        // window closes now. A Forward after this walks, matching the screen.
+        if (action == playerAction::land) {
+            upPressed = false;
+            result.move = moveKind::none;
             return result;
         }
 
@@ -343,6 +360,7 @@ public:
         lastWon = true;
         lastProfit = reward - wagerAmount;
         checkpointsReached++;
+        justDied = false;
 
         checkpointPosition = position;
         level++;
@@ -350,7 +368,7 @@ public:
         wagerAmount = 0;
         upPressed = false;
         squares.clear();
-        odds = clampProbability(probability::stretchSurvival(level));
+        odds = clampProbability(probability::stretchSurvival(dp, level));
         recordHistory();
         return reward;
     }
@@ -369,22 +387,31 @@ public:
         if (isGameOver()) {
             phase = gamePhase::gameOver;
             wagerAmount = 0;
+            justDied = false;
         } else {
             beginWagerPhase();   // same level, new wager
+            justDied = true;     // the player may cash out instead of wagering again
         }
+    }
+
+    // Exit is allowed at a checkpoint, or right after a death while the
+    // player still has at least the minimum wager.
+    bool canExit() const {
+        if (phase == gamePhase::checkpoint) return true;
+        return phase == gamePhase::wagering && justDied && money >= wager::MIN_WAGER;
     }
 
     // Returns "" if the player left, otherwise the reason they cannot.
     string exitGame() {
-        if (phase != gamePhase::checkpoint) {
-            return "You can only exit at a checkpoint.";
+        if (!canExit()) {
+            return "You can only exit at a checkpoint or right after a death.";
         }
         finalScore = money;
         phase = gamePhase::exited;
         return "";
     }
 
-    // true if cannot doesnt have minimum wager
+    // True if the player cannot afford the minimum wager.
     bool isGameOver() const {
         return money < wager::MIN_WAGER;
     }

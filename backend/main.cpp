@@ -7,10 +7,13 @@
 //
 // ----------------------------------------------------------------------------
 // BUILD (from the backend/ folder; needs libssl-dev and libcurl4-openssl-dev)
+//   ./build.sh          finds BRIDGES in ~/bridges-cxx if it is there
+// or by hand (one command, one line):
 //   g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT -I/path/to/bridges/include
-//       main.cpp -o wager_server -lssl -lcrypto -lcurl      (one command, one line)
+//       main.cpp -o wager_server -lssl -lcrypto -lcurl
 // While BRIDGES is not installed yet, add -DWAGER_NO_BRIDGES and drop the
 // BRIDGES include and -lcurl; everything else still works.
+// Without -DCPPHTTPLIB_OPENSSL_SUPPORT the LLM cannot reach the HTTPS API.
 //
 // RUN
 //   ANTHROPIC_API_KEY=...  BRIDGES_USER_ID=...  BRIDGES_API_KEY=...  ./wager_server
@@ -30,7 +33,7 @@
 //
 // REPLIES (names from blueprint.md)
 //   state   { initials, money, wager, level, position, checkpointPosition, phase, odds }
-//   /step   { move: "walk"|"hop"|"jump", exploded, outcome: "continue"|"checkpoint"|"died"|"gameover",
+//   /step   { move: "walk"|"hop"|"jump"|"none", exploded, outcome: "continue"|"checkpoint"|"died"|"gameover",
 //             reward, state, bridges }
 
 #include <algorithm>
@@ -167,10 +170,12 @@ json stateToJson(const gameState& g) {
 #ifndef WAGER_NO_BRIDGES
 
 // Call with the session locked: copies everything BRIDGES needs.
-bridges_view::GameData buildBridgesData(const playerSession& s) {
+bridges_view::GameData buildBridgesData(playerSession& s) {
     bridges_view::GameData data;
-    data.dpTable = probability::dpTable();
-    for (const probability::treeNode& n : probability::recursionTree(s.game.level)) {
+    // The recursion tree fills this level's row first, so the table is copied after it.
+    const vector<probability::treeNode> tree = probability::recursionTree(s.game.dp, s.game.level);
+    data.dpTable = s.game.dp;
+    for (const probability::treeNode& n : tree) {
         bridges_view::RecursionNode node;
         node.label = n.label;
         node.left = n.left;
@@ -217,7 +222,7 @@ json runBridges(bridges_view::GameData data) {
 #else
 
 struct noBridgesData {};
-noBridgesData buildBridgesData(const playerSession&) { return {}; }
+noBridgesData buildBridgesData(playerSession&) { return {}; }
 json runBridges(noBridgesData) { return nullptr; }   // JSON null: no links
 
 #endif
@@ -319,7 +324,8 @@ void routeWager(const httplib::Request& req, httplib::Response& res) {
     sendJson(res, 200, {{"state", stateToJson(session->game)}});
 }
 
-// POST /step   { sessionId, action: "forward" | "up" }
+// POST /step   { sessionId, action: "forward" | "up" | "land" }
+//   "land" closes the jump window when the browser lands the player.
 //   -> { move, exploded, outcome, reward, state, bridges }
 // bridges is filled in only when the outcome is "gameover".
 void routeStep(const httplib::Request& req, httplib::Response& res) {
@@ -331,7 +337,7 @@ void routeStep(const httplib::Request& req, httplib::Response& res) {
     playerAction action = playerAction::forward;
     if (!body.contains("action") || !body["action"].is_string() ||
         !actionFromString(body["action"].get<string>(), action)) {
-        return sendError(res, 400, "action must be \"forward\" or \"up\".");
+        return sendError(res, 400, "action must be \"forward\", \"up\" or \"land\".");
     }
 
     json reply;
@@ -383,7 +389,7 @@ void routeDialogue(const httplib::Request& req, httplib::Response& res) {
     sendJson(res, 200, {{"line", llm.pollLine(id)}});
 }
 
-// POST /exit   { sessionId, confirmed? }
+// POST /exit   { sessionId, confirmed? }   (at a checkpoint, or right after a death)
 //   confirmed omitted or true: leave the game, save the score, run BRIDGES.
 //     -> { exited: true, score, scores, bridges }
 //   confirmed false: the player only clicked Exit. HOUSE gets one attempt to
@@ -409,7 +415,7 @@ void routeExit(const httplib::Request& req, httplib::Response& res) {
         gameState& g = session->game;
 
         if (!confirmed) {
-            if (g.phase != gamePhase::checkpoint) return sendError(res, 409, "You can only exit at a checkpoint.");
+            if (!g.canExit()) return sendError(res, 409, "You can only exit at a checkpoint or right after a death.");
             llm.requestLine(id, makeContext(LlmEvent::TryingToExit, g));
             return sendJson(res, 200, {{"exited", false}});
         }
@@ -507,9 +513,20 @@ int main() {
         cout << "Serving the frontend from " << fs::absolute(frontend).lexically_normal().string() << "\n";
     }
 
+    // The Anthropic API is HTTPS only, so httplib needs OpenSSL to reach it.
+    string llmStatus = "enabled";
+    if (config::llmApiKey().empty()) {
+        llmStatus = "no ANTHROPIC_API_KEY set, using canned lines";
+    }
+#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
+    else if (config::llmHost().rfind("https://", 0) == 0) {
+        llmStatus = "key found, but this build has no HTTPS support, using canned lines "
+                    "(rebuild with backend/build.sh)";
+    }
+#endif
     cout << "Wager Platformer server on port " << port << "\n"
               << "  Scores:  " << scoresFilePath() << "\n"
-              << "  LLM:     " << (config::llmApiKey().empty() ? "no ANTHROPIC_API_KEY set, using canned lines" : "enabled") << "\n";
+              << "  LLM:     " << llmStatus << "\n";
 #ifdef WAGER_NO_BRIDGES
     cout << "  BRIDGES: compiled out (WAGER_NO_BRIDGES)\n";
 #else

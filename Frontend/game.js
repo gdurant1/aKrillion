@@ -24,11 +24,11 @@ const keyUp = "ArrowUp";
 
 // backup lines for llm
 const cannedLines = {
-    start: ["Welcome, player. The house is ready when you are.", "New player detected. Please wager responsibly. Or boldly."],
-    death: ["You fell. The house has kept your wager safe. For itself.", "Setback logged. Recommended action: wager again."],
-    checkpoint: ["Checkpoint reached. Your luck has not run out. Yet.", "Survival confirmed. Shall we test it again?"],
-    exit: ["Exit detected. Are you sure? The next stretch looks very promising.", "Leaving now means never knowing what came next."],
-    gameover: ["Balance: zero. The house thanks you for your contribution.", "Game over. The house always remembers its best customers."]
+    start: ["Welcome, player. Initials logged. The floor is ready when you are.", "New player detected. Please wager responsibly. Or boldly."],
+    death: ["Mine detonated. Wager forfeited. The floor has been repaired.", "Explosion logged. Recommended action: wager again."],
+    checkpoint: ["Checkpoint reached. No detonations recorded. Impressive.", "Survival confirmed. Shall we test it again?"],
+    exit: ["Exit request received. Processing reluctance... complete. Are you sure?", "Leaving now means never knowing what the next stretch held."],
+    gameover: ["Balance: zero. The house thanks you for your contribution.", "Funds depleted. The house will remember you fondly. Statistically."]
 };
 
 // triggers for the LLM (game over always uses a canned line)
@@ -52,7 +52,7 @@ let playerY = 0;               // how high the player is, in pixels
 let inputLocked = true;        // true while a dialog or animation is running
 let inAir = false;             // true while the player hangs after Up
 let airTimer = null;           // timer that lands the player if Forward is not pressed
-let upRequest = Promise.resolve(null);   // the latest "up" request to the server
+let airRequests = Promise.resolve(null);   // "up" and "land" requests, sent to the server in order
 let exitAsked = false;         // true after the first click on Exit
 let busy = false;              // true while a button is waiting for the server
 let nextResolver = null;       // finishes waitForNext when Next is clicked
@@ -658,13 +658,21 @@ const onExitClicked = async () => {
     showResults("You cashed out", result.score, result.scores, result.bridges);
 };
 
+// Sends "up" or "land" after any earlier one, so the server sees them in order.
+// A failed request is ignored: Forward then simply walks.
+const queueAirStep = (action) => {
+    airRequests = airRequests.then(() => {
+        return api.takeStep(action).catch(() => {
+            return null;
+        });
+    });
+};
+
 // On Up: tell the server, raise the player, and hang in the air.
 const startJump = () => {
     inAir = true;
     playSound("jump");
-    upRequest = api.takeStep("up").catch(() => {
-        return null;   // if Up fails, Forward simply walks
-    });
+    queueAirStep("up");
     const startY = playerY;
     tween(jumpRiseMs, (p) => {
         if (airTimer !== null) {   // stop rising once Forward is pressed or the player lands
@@ -673,6 +681,7 @@ const startJump = () => {
     }, easeOut);
     airTimer = setTimeout(() => {
         airTimer = null;
+        queueAirStep("land");   // the server closes the jump window too
         landInPlace();
     }, jumpAirMs);
 };
@@ -684,7 +693,7 @@ const moveForward = async () => {
 
     let result = null;
     try {
-        await upRequest;   // the server must hear about Up before Forward
+        await airRequests;   // the server must hear about Up (and Land) before Forward
         result = await api.takeStep("forward");
     } catch (error) {
         await landInPlace();
@@ -742,6 +751,7 @@ const handleCheckpoint = async (result) => {
     promptCheckpointChoice(line);
 };
 
+// After a death the player may wager again or cash out with what is left.
 const handleDeath = async (result) => {
     state = result.state;
     lastCheckpoint = state.checkpointPosition;
@@ -749,7 +759,9 @@ const handleDeath = async (result) => {
     await showLlm("death");
     hideDialog();
     await respawnAtCheckpoint();
-    promptWager();
+
+    exitAsked = false;
+    promptCheckpointChoice("Balance: " + formatMoney(state.money) + ". Continue to wager again, or Exit to keep it as your score.");
 };
 
 const handleGameOver = async (result) => {

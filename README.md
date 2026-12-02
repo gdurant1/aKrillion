@@ -23,7 +23,7 @@ Finish with as much money as possible. The player's money at exit is their score
 - **Reward:** calculated like a casino, from the wager and the odds (see Payout below).
 - **Death:** the player loses the money they bet and restarts from the last checkpoint. If they die before reaching the first checkpoint, they restart from the start.
 - **Game over:** the player runs out of money (less than the $1 minimum wager).
-- **Exit:** the player can only exit at a checkpoint. Their money becomes their score on the high score list.
+- **Exit:** the player can exit at a checkpoint, or right after a death if they still have at least the $1 minimum wager. Their money becomes their score on the high score list.
 - **Initials:** the player can enter their initials at the start of the game, for the high score list.
 - **LLM character:** talks to the player and tries to convince them to continue playing.
 
@@ -67,37 +67,41 @@ profit = payout - wager
 
 ### Data Flow
 1. `Frontend/game.js` sends user input and game state to the C++ server through `api.js`, which holds all the `fetch` calls.
-2. `main.cpp` passes the state to `probability.cpp` and gets the survival odds back, which are shown before the wager. `probability.cpp` and `game_state` also keep the DP table, recursion results, and a history of survival probability and money in memory for the whole game.
+2. `main.cpp` passes the state to `probability.h` and gets the survival odds back, which are shown before the wager. `probability.h` and `gameState.h` also keep the DP table, recursion results, and a history of survival probability and money in memory for the whole game.
 3. After the wager, the server rolls all 10 squares of the stretch and stores them. The browser never receives mine positions, only whether the player exploded, so players cannot read the mines ahead of time.
-4. `main.cpp` updates money, position, and checkpoint through `game_state.h`.
+4. `main.cpp` updates money, position, and checkpoint through `gameState.h`.
 5. On key moments, `main.cpp` passes the state and probabilities to `llm_client.h`.
 6. The server returns the result and dialogue to the browser, which displays them.
-7. When the player exits or the game is over, `main.cpp` passes the saved data to `bridges_view.h` for visualization, and saves the score.
+7. When the player exits or the game is over, `main.cpp` passes the saved data to `bridgesView.h` for visualization, and saves the score.
 
 The browser talks to one server only. Probability and LLM are modules inside that server, not separate programs. Money, wager, and square outcomes live on the server so players cannot edit them in the browser.
 
 ### File Layout
 
 ```
-wager-platformer/
+aKrillion/
 ├── README.md
-├── frontend/
+├── blueprint.md
+├── .gitignore            # keeps scores.txt and build output out of Git
+├── .devcontainer/
+│   ├── devcontainer.json # Codespace setup: tools, port 8080, recommended secrets
+│   └── setup.sh          # installs libraries, downloads BRIDGES, builds the server
+├── Frontend/
 │   ├── index.html        # page structure, canvas, speech bubble
 │   ├── style.css         # layout and styling
 │   ├── game.js           # game loop, movement, drawing, keyboard input
 │   ├── api.js            # all fetch calls to the C++ server
-│   └── audio/
-│       ├── music.mp3     # background music, loops during the game
-│       └── death.mp3     # plays when the player dies
+│   └── audio/            # music.mp3, death.mp3, jump.mp3, explosion.mp3, checkpoint.mp3
 └── backend/
-    ├── CMakeLists.txt    # build file (or Makefile)
+    ├── CMakeLists.txt    # CMake build file
+    ├── build.sh          # one-command build (finds BRIDGES if installed)
     ├── main.cpp          # HTTP server and routes
-    ├── probability.h     # probability calculator interface
-    ├── probability.cpp   # recursion + dynamic programming
-    ├── bridgesView.h    # BRIDGES visualization (header-only, inline functions)
-    ├── gameState.h      # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
-    ├── llmClient.h      # prompt building and LLM API call (header-only, inline functions)
-    └── config.h          # API key loading, model name, port, house edge
+    ├── probability.h     # recursion + dynamic programming (header-only)
+    ├── bridgesView.h     # BRIDGES visualization (header-only, inline functions)
+    ├── gameState.h       # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
+    ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
+    ├── config.h          # API key loading, model name, port, house edge
+    └── third_party/      # httplib.h and json.hpp
 ```
 
 ### Planned Routes
@@ -108,7 +112,7 @@ wager-platformer/
 | `/wager` | Submit a wager; the server rolls the 10-square stretch |
 | `/step` | Forward, or Up then Forward to jump; returns whether the player exploded, the outcome, and the new state. On game over, also triggers BRIDGES |
 | `/dialogue` | Get LLM character dialogue |
-| `/exit` | Exit at a checkpoint, save the score, and trigger BRIDGES |
+| `/exit` | Exit at a checkpoint (or right after a death), save the score, and trigger BRIDGES |
 | `/scores` | Get the high score list |
 
 ### LLM Triggers
@@ -128,13 +132,13 @@ Design notes: call the LLM asynchronously so the game never freezes, keep canned
 - Set a minimum survival probability (for example, 0.01) so a very unlikely stretch cannot produce a huge payout.
 - Cap the player's money at $1 trillion (`MAX_MONEY_CENTS`), so the total cannot overflow and stays exact in the browser.
 - The game rules are constants in `config.h` (starting money, minimum wager, stretch length, jump window, money cap, scores file).
-- The header-only files (`llm_client.h`, `bridges_view.h`) mark their functions `inline` so including them from more than one file does not cause duplicate-definition errors.
+- The header-only files (`llm_client.h`, `bridgesView.h`) mark their functions `inline` so including them from more than one file does not cause duplicate-definition errors.
 - Include the BRIDGES header only where it is needed, because it is large and slows compilation of every file that includes it.
 
 ### High Scores
 - Scores are saved on the server, not in the browser, so players cannot edit them and everyone shares one list.
 - Use a small file such as `scores.txt`, with one line per score: initials and money in cents (for example `AAA 125050`). Sort on read to build the top list.
-- The score is saved when the player exits at a checkpoint. A game over (not enough money for the $1 minimum wager) is not saved, so the list does not fill with zeros.
+- The score is saved when the player exits (at a checkpoint or right after a death). A game over (not enough money for the $1 minimum wager) is not saved, so the list does not fill with zeros.
 - Validate initials on the server: letters only, 3 characters maximum, no spaces.
 - Protect writes with a `std::mutex` so two players finishing at once do not corrupt the file.
 - Add `scores.txt` to `.gitignore` so the team does not commit it.
@@ -154,14 +158,14 @@ The BRIDGES page lists arrays (including 2D), trees, and line charts, which map 
 
 ### When it runs
 - BRIDGES is called **only when the player exits or the game is over** (not enough money for the $1 minimum wager). Wagers, steps, deaths that leave enough money for another wager, and checkpoints never touch BRIDGES, so it adds no delay during play.
-- During the game, `probability.cpp` and `game_state` keep the DP table, recursion results, and a history of `(stretch number, survival probability, money)` in memory. This data is reset on `/start`.
-- `main.cpp` calls `bridges_view.h` from two places: the `/exit` handler and the game-over branch of `/step`.
+- During the game, `probability.h` and `gameState.h` keep the DP table, recursion results, and a history of `(stretch number, survival probability, money)` in memory. This data is reset on `/start`.
+- `main.cpp` calls `bridgesView.h` from two places: the `/exit` handler and the game-over branch of `/step`.
 - The upload runs on a separate thread (or after the response is sent) so the final screen and high score list appear immediately.
 - If the upload fails (no internet, bad key), the error is caught and the visualization is skipped. The game never fails because of BRIDGES.
 - The BRIDGES links (DP table, recursion tree, line chart) are returned in the `/exit` or game-over response, and the results screen shows them so the player or grader can open them.
 
 ### Where it fits
-- Module: `bridges_view.h` in `backend/` (header-only), so the visualization code stays out of the probability logic.
+- Module: `bridgesView.h` in `backend/` (header-only), so the visualization code stays out of the probability logic.
 - The game's design, routes, and data flow otherwise do not change.
 
 ### Requirements to confirm
@@ -172,7 +176,7 @@ BRIDGES needs an account, an API key, and an internet connection from the machin
 The work is split among three team members: two parts for the backend and a third for the frontend.
 
 ### Part 1: Probability and Game State
-**Files:** `probability.h`, `probability.cpp`, `game_state.h` (header-only)
+**Files:** `probability.h`, `gameState.h` (header-only)
 
 - Calculate the probability of a mine, and the survival probability of a 10-square stretch, using recursion and dynamic programming.
 - Track the game state: money, wager, position, checkpoint, payout, and the game-over check.
@@ -200,17 +204,17 @@ The work is split among three team members: two parts for the backend and a thir
 
 **`main.cpp`**
 - Starts the HTTP server and defines the routes: `/start`, `/wager`, `/step`, `/dialogue`, `/exit`, and `/scores`.
-- Connects the parts: passes the state to `probability.cpp`, updates money and position through `game_state.h`, calls `llm_client.h` on key moments, saves scores, and calls `bridges_view.h` when the player exits or the game is over.
+- Connects the parts: passes the state to `probability.h`, updates money and position through `gameState.h`, calls `llm_client.h` on key moments, saves scores, and calls `bridgesView.h` when the player exits or the game is over.
 - It touches all three parts of the team split, so whoever owns it needs to coordinate closely with the other two backend members and the frontend member.
 
 **`config.h`**
 - Holds the settings: how the API key is loaded, the model name, the port, the house-edge constant (0 gives the fair payout), and the game rules (starting money, minimum wager, stretch length, jump window, money cap).
 
-**`CMakeLists.txt`**
-- The build file (or a Makefile) that compiles the backend.
+**`CMakeLists.txt`** and **`build.sh`**
+- The build files that compile the backend. `build.sh` is the quick way; CMake works too.
 
-**`bridges_view.h`**
-- The BRIDGES visualization module (header-only). It receives the saved data structures and results from `probability.cpp` and `game_state`, such as the DP table, the recursion tree, and the survival probability and money over time, and sends them to BRIDGES when the game ends.
+**`bridgesView.h`**
+- The BRIDGES visualization module (header-only). It receives the saved data structures and results from `probability.h` and `gameState.h`, such as the DP table, the recursion tree, and the survival probability and money over time, and sends them to BRIDGES when the game ends.
 
 ### Where It Runs
 The game will run on a GitHub Codespace or on a local server.

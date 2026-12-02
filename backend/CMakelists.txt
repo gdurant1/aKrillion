@@ -1,0 +1,42 @@
+# CMakeLists.txt - builds the Wager Platformer server.
+#
+#   cd backend
+#   cmake -S . -B build
+#   cmake --build build
+#   ./wager_server
+#
+# The program is written to backend/ (not build/) so it finds ../Frontend.
+# BRIDGES is used if ~/bridges-cxx/include/Bridges.h exists; otherwise the
+# server is built without it. Point elsewhere with -DBRIDGES_DIR=/path.
+# backend/build.sh does the same thing without CMake.
+
+cmake_minimum_required(VERSION 3.16)
+project(WagerPlatformer CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)   # the LLM API is HTTPS only
+
+add_executable(wager_server main.cpp)
+set_target_properties(wager_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# Defined for every file, as llm_client.h asks.
+target_compile_definitions(wager_server PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+target_link_libraries(wager_server PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+
+set(BRIDGES_DIR "$ENV{HOME}/bridges-cxx" CACHE PATH "Folder that holds BRIDGES include/ and lib/")
+if(EXISTS "${BRIDGES_DIR}/include/Bridges.h")
+    message(STATUS "BRIDGES found in ${BRIDGES_DIR}")
+    find_package(CURL REQUIRED)
+    target_include_directories(wager_server PRIVATE "${BRIDGES_DIR}/include")
+    target_link_directories(wager_server PRIVATE "${BRIDGES_DIR}/lib")
+    target_link_libraries(wager_server PRIVATE CURL::libcurl)
+else()
+    message(STATUS "BRIDGES not found in ${BRIDGES_DIR}; building without it")
+    target_compile_definitions(wager_server PRIVATE WAGER_NO_BRIDGES)
+endif()
