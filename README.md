@@ -174,48 +174,41 @@ BRIDGES needs an account, an API key, and an internet connection from the machin
 
 ## Team Split
 
-The work is split among three team members: two parts for the backend and a third for the frontend.
+The work is split by area. Durant owns the game, Bruce owns the LLM, and Adam owns the probability. Everything network related (the server, the routes, and the `fetch` calls) is AI assisted.
 
-### Part 1: Probability and Game State
-**Files:** `probability.h`, `gameState.h` (header-only)
-
-- Calculate the probability of a mine, and the survival probability of a 10-square stretch, using recursion and dynamic programming.
-- Track the game state: money, wager, position, checkpoint, payout, and the game-over check.
-- Keep the DP table, recursion results, and probability/money history in memory for the whole game, for BRIDGES.
-- Provides the game state and the computed probabilities that Part 2 uses for dialogue.
-
-### Part 2: LLM Client
-**Files:** `llm_client.h`
-
-- Build the prompt from the game state and probabilities, call the LLM API, and return the character's dialogue text.
-- Call the LLM asynchronously, keep canned fallback lines, keep a short conversation history, and limit calls per player (see LLM Triggers above).
-
-### Part 3: Frontend
-**Files:** `Frontend/index.html`, `Frontend/style.css`, `Frontend/game.js`, `api.js`, `Frontend/audio/` (`music.mp3`, `death.mp3`)
+### Durant: Game
+**Files:** `Frontend/game.js`, `backend/gameState.h`, `Frontend/audio/`
 
 - Draw the game and handle the game loop, character movement, and keyboard input.
 - Show the speech bubble for the LLM character, and take the player's wager and initials.
-- Talk to the C++ server through `api.js`, which holds all the `fetch` calls. `Frontend/game.js` only calls its functions.
-- Play the background music (`audio/music.mp3`) in a loop during the game, and the death sound (`audio/death.mp3`) when `/step` returns `exploded: true`.
-- Start the music after the player clicks Start, because browsers block audio until the player interacts with the page. Add a mute button.
-- Use music that the team made or that is royalty-free with a license that allows it. Keep the files small so the repository stays light. The C++ server serves the `audio/` folder with the rest of the frontend.
-- Completed by the third team member.
+- Track the game state: money, wager, position, checkpoint, payout, and the game-over check.
+- Keep the probability and money history for the whole game, for BRIDGES.
+- Play the background music (`audio/music.mp3`) in a loop and the sound effects (death, jump, explosion, checkpoint). Start the music after the player clicks Start, because browsers block audio until the player interacts with the page, and keep the mute button working.
+- Use music that the team made or that is royalty-free with a license that allows it. Keep the files small so the repository stays light.
 
-### Not Yet Assigned
+### Bruce: LLM
+**Files:** `backend/llmClient.h`
 
-**`main.cpp`**
-- Starts the HTTP server and defines the routes: `/start`, `/wager`, `/step`, `/dialogue`, `/exit`, and `/scores`.
-- Connects the parts: passes the state to `probability.h`, updates money and position through `gameState.h`, calls `llm_client.h` on key moments, saves scores, and calls `bridgesView.h` when the player exits or the game is over.
-- It touches all three parts of the team split, so whoever owns it needs to coordinate closely with the other two backend members and the frontend member.
+- Write the HOUSE personality (the system prompt) and the canned fallback lines.
+- Decide the triggers: when HOUSE speaks and what it is told (see LLM Triggers above).
+- Build the prompt from the game state and probabilities, call the LLM API asynchronously, keep a short conversation history, and limit calls per player.
 
-**`config.h`**
-- Holds the settings: how the API key is loaded, the model name, the port, the house-edge constant (0 gives the fair payout), and the game rules (starting money, minimum wager, stretch length, jump window, money cap).
+### Adam: Probability
+**Files:** `backend/probability.h`, `backend/probability.cpp`
 
-**`CMakeLists.txt`** and **`build.sh`**
-- The build files that compile the backend. `build.sh` is the quick way; CMake works too.
+- Calculate the probability of a mine, and the survival probability of a 10-square stretch, using recursion and dynamic programming.
+- Decide how the odds are calculated, including whether jumping over squares should change them (see Undecided above).
+- Keep the DP table and recursion results for the whole game, for BRIDGES.
 
-**`bridgesView.h`**
-- The BRIDGES visualization module (header-only). It receives the saved data structures and results from `probability.h` and `gameState.h`, such as the DP table, the recursion tree, and the survival probability and money over time, and sends them to BRIDGES when the game ends.
+### AI Assisted: Server and Network
+**Files:** `Frontend/api.js`, `Frontend/style.css`, `Frontend/index.html`, `backend/bridgesView.h`, `backend/main.cpp`, `backend/config.h`
+
+- `main.cpp` starts the HTTP server, serves the frontend, and defines the routes: `/start`, `/wager`, `/step`, `/dialogue`, `/exit`, and `/scores`. It connects the parts: the game state, the probability code, the LLM client, the high scores, and BRIDGES.
+- `api.js` holds all the `fetch` calls. `game.js` only calls its functions.
+- `config.h` holds the settings: how the API key is loaded, the model name, the port, the house-edge constant (0 gives the fair payout), and the game rules (starting money, minimum wager, stretch length, jump window, money cap).
+- `bridgesView.h` sends the DP table, the recursion tree, and the survival probability and money over time to BRIDGES when the game ends.
+- `index.html` and `style.css` hold the page layout and styling.
+- The build and setup files (`backend/CMakeLists.txt`, `backend/build.sh`, `.devcontainer/`) are also AI assisted.
 
 ### Where It Runs
 The game will run on a GitHub Codespace or on a local server.

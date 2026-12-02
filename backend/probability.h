@@ -1,17 +1,3 @@
-// probability.h - SIMPLE STUB so the server compiles and runs.
-// Replace it with the real probability code (Part 1) when it is ready.
-// Keep these names, or change gameState.h and main.cpp to match:
-//   enum class square { floor, mine }
-//   struct treeNode { label, left, right }
-//   using dpCache = vector<vector<double>>
-//   double stretchSurvival(dpCache& table, int level)
-//   vector<square> rollStretch(int level, mt19937& rng)
-//   vector<treeNode> recursionTree(dpCache& table, int level)
-// Each game owns its own dpCache (gameState::dp), so the table BRIDGES shows
-// holds only the levels that game reached, and /start begins with an empty one.
-//
-// Stub rules: each square has the same chance of a mine, 5% at level 1 and
-// 1% more per level (at most 30%). The last square (the checkpoint) is always safe.
 #pragma once
 #include <cstdio>
 #include <random>
@@ -26,15 +12,13 @@ namespace probability {
 
 enum class square { floor, mine };
 
-// One node of the recursion tree, for BRIDGES. left/right are indexes into
-// the list (-1 = no child), and a child always comes after its parent.
 struct treeNode {
     string label;
     int left = -1;
     int right = -1;
 };
 
-// Chance that one square has a mine at this level.
+// chance of a mine on one square at this level
 inline double mineChance(int level) {
     double chance = 0.05 + 0.01 * (level - 1);
     if (chance > 0.30) chance = 0.30;
@@ -42,13 +26,9 @@ inline double mineChance(int level) {
     return chance;
 }
 
-// DP cache: table[level - 1][n] = chance of surviving n squares.
-// -1 means "not computed yet" (BRIDGES shows it gray).
-// One table per game; the caller's session lock keeps it safe.
 using dpCache = vector<vector<double>>;
 
-// Recursion: surviving n squares = surviving n - 1 squares, then square n is safe.
-// The answer is saved in the table so each value is computed only once.
+// chance of surviving n squares, saved in the table
 inline double survive(dpCache& table, int level, int n) {
     while (static_cast<int>(table.size()) < level) {
         table.push_back(vector<double>(wager::STRETCH_LENGTH, -1.0));
@@ -64,13 +44,13 @@ inline double survive(dpCache& table, int level, int n) {
     return result;
 }
 
-// Chance of walking through a whole stretch (every square but the checkpoint).
+// chance of surviving a whole stretch
 inline double stretchSurvival(dpCache& table, int level) {
     if (level < 1) level = 1;
     return survive(table, level, wager::STRETCH_LENGTH - 1);
 }
 
-// Rolls the 10 hidden squares of a stretch. The last one never has a mine.
+// rolls the hidden squares; the last one is always safe
 inline vector<square> rollStretch(int level, mt19937& rng) {
     vector<square> squares(wager::STRETCH_LENGTH, square::floor);
     uniform_real_distribution<double> roll(0.0, 1.0);
@@ -82,11 +62,10 @@ inline vector<square> rollStretch(int level, mt19937& rng) {
     return squares;
 }
 
-// The recursion behind one level's survival chance, for BRIDGES.
-// Each S(n) node has S(n - 1) on the left and "square n is safe" on the right.
+// builds the recursion tree for bridges
 inline vector<treeNode> recursionTree(dpCache& table, int level) {
     if (level < 1) level = 1;
-    survive(table, level, wager::STRETCH_LENGTH - 1);   // makes sure the row is filled
+    survive(table, level, wager::STRETCH_LENGTH - 1);
 
     vector<treeNode> nodes;
     char text[64];
@@ -112,4 +91,4 @@ inline vector<treeNode> recursionTree(dpCache& table, int level) {
     return nodes;
 }
 
-}  // namespace probability
+}

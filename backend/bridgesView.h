@@ -1,6 +1,3 @@
-// bridges_view.h
-// Header-only BRIDGES visualization helper for Wager Platformer.
-
 #ifndef BRIDGES_VIEW_H
 #define BRIDGES_VIEW_H
 
@@ -19,14 +16,12 @@
 
 namespace bridges_view {
 
-// Recursion tree node; child indices reference recursionTree and must appear after parent (-1 = none).
 struct RecursionNode {
     std::string label;
     int left = -1;
     int right = -1;
 };
 
-// Input data for generating DP table, recursion tree, and line chart visualizations.
 struct GameData {
     std::vector<std::vector<double>> dpTable;
     std::vector<RecursionNode> recursionTree;
@@ -35,7 +30,6 @@ struct GameData {
     std::vector<long long> moneyCents;
 };
 
-// Returned visualization URLs and any accumulated error messages.
 struct Links {
     std::string dpTable;
     std::string recursionTree;
@@ -43,14 +37,13 @@ struct Links {
     std::string error;
 };
 
-// BRIDGES credentials and starting assignment number.
 struct Credentials {
     std::string userId;
     std::string apiKey;
     int firstAssignment = 1;
 };
 
-// Loads BRIDGES credentials and optional starting assignment from environment variables.
+// loads bridges credentials from environment variables
 inline bool loadCredentials(Credentials& cred) {
     const char* user = std::getenv("BRIDGES_USER_ID");
     const char* key = std::getenv("BRIDGES_API_KEY");
@@ -70,14 +63,14 @@ inline bool loadCredentials(Credentials& cred) {
     return true;
 }
 
-// Formats a probability as a percentage string.
+// formats a probability as a percent
 inline std::string percentText(double p) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.1f%%", p * 100.0);
     return buffer;
 }
 
-// Maps a probability or negative sentinel to a BRIDGES color name.
+// picks a cell color for a probability
 inline std::string cellColor(double p) {
     if (p < 0.0) return "lightgray";
     if (p >= 0.66) return "green";
@@ -85,7 +78,7 @@ inline std::string cellColor(double p) {
     return "red";
 }
 
-// Uploads the DP table as a colored 2D array and returns its visualization URL.
+// uploads the dp table and returns its link
 inline std::string showDpTable(const Credentials& cred, int assignment, const GameData& data) {
     const std::size_t rows = data.dpTable.size();
     std::size_t cols = 0;
@@ -118,7 +111,7 @@ inline std::string showDpTable(const Credentials& cred, int assignment, const Ga
     return bridges.getVisualizeURL();
 }
 
-// Builds and uploads the recursion binary tree and returns its visualization URL.
+// uploads the recursion tree and returns its link
 inline std::string showRecursionTree(const Credentials& cred, int assignment, const GameData& data) {
     if (data.recursionTree.empty()) {
         return "";
@@ -126,13 +119,11 @@ inline std::string showRecursionTree(const Credentials& cred, int assignment, co
 
     using Node = bridges::datastructure::BinTreeElement<std::string>;
 
-    // Allocate owned nodes in vector storage.
     std::vector<std::unique_ptr<Node>> nodes;
     for (const auto& n : data.recursionTree) {
         nodes.emplace_back(new Node(n.label, n.label));
     }
 
-    // Connect valid forward child pointers while preventing reuse and cycles.
     std::vector<bool> used(nodes.size(), false);
     used[0] = true;
     const int count = static_cast<int>(nodes.size());
@@ -156,7 +147,7 @@ inline std::string showRecursionTree(const Credentials& cred, int assignment, co
     return bridges.getVisualizeURL();
 }
 
-// Uploads survival probability and money over stretches as a line chart and returns its URL.
+// uploads the probability and money chart and returns its link
 inline std::string showLineChart(const Credentials& cred, int assignment, const GameData& data) {
     const std::size_t points = std::min({data.stretchNumber.size(),
                                          data.survivalProbability.size(),
@@ -190,7 +181,7 @@ inline std::string showLineChart(const Credentials& cred, int assignment, const 
     return bridges.getVisualizeURL();
 }
 
-// Runs all three visualization uploads without throwing, recording errors in Links::error.
+// runs all three uploads and collects any errors
 inline Links visualizeGame(const GameData& data) {
     Links links;
 

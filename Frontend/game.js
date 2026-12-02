@@ -1,11 +1,10 @@
-const tile = 48;               // same as --tile in style.css
-const spriteWidth = 32;       // same as .sprite width in style.css
-const stretchLength = 10;     // squares between checkpoints (config.h)
+const tile = 48;
+const spriteWidth = 32;
+const stretchLength = 10;
 
-// Timing in milliseconds
 const walkMs = 180;
 const jumpRiseMs = 150;
-const jumpAirMs = 600;       // must stay shorter than JUMP_WINDOW_MS (1000) in config.h
+const jumpAirMs = 600;
 const jumpFallMs = 150;
 const jumpOverMs = 350;
 const hopMs = 300;
@@ -15,14 +14,12 @@ const respawnMs = 800;
 const coinPopMs = 900;
 const moneyCountMs = 700;
 
-const jumpHeight = 56;        // pixels
+const jumpHeight = 56;
 const hopHeight = 20;
 
-// keys
 const keyForward = "ArrowRight";
 const keyUp = "ArrowUp";
 
-// backup lines for llm
 const cannedLines = {
     start: ["Welcome, player. Initials logged. The floor is ready when you are.", "New player detected. Please wager responsibly. Or boldly."],
     death: ["Mine detonated. Wager forfeited. The floor has been repaired.", "Explosion logged. Recommended action: wager again."],
@@ -31,7 +28,6 @@ const cannedLines = {
     gameover: ["Balance: zero. The house thanks you for your contribution.", "Funds depleted. The house will remember you fondly. Statistically."]
 };
 
-// triggers for the LLM (game over always uses a canned line)
 const serverLineEvents = ["start", "death", "checkpoint", "exit"];
 
 const soundFiles = {
@@ -42,26 +38,24 @@ const soundFiles = {
     checkpoint: "audio/checkpoint.mp3"
 };
 
-
-let elements = {};             // page elements, filled by cacheElements
-let state = null;              // latest state from the server
-let playerPos = 0;             // square the player stands on
-let lastCheckpoint = 0;        // square of the last checkpoint
-let cameraX = 0;               // how far the world has scrolled, in pixels
-let playerY = 0;               // how high the player is, in pixels
-let inputLocked = true;        // true while a dialog or animation is running
-let inAir = false;             // true while the player hangs after Up
-let airTimer = null;           // timer that lands the player if Forward is not pressed
-let airRequests = Promise.resolve(null);   // "up" and "land" requests, sent to the server in order
-let exitAsked = false;         // true after the first click on Exit
-let busy = false;              // true while a button is waiting for the server
-let nextResolver = null;       // finishes waitForNext when Next is clicked
-let tweens = [];               // animations that are running
+let elements = {};
+let state = null;
+let playerPos = 0;
+let lastCheckpoint = 0;
+let cameraX = 0;
+let playerY = 0;
+let inputLocked = true;
+let inAir = false;
+let airTimer = null;
+let airRequests = Promise.resolve(null);
+let exitAsked = false;
+let busy = false;
+let nextResolver = null;
+let tweens = [];
 let sounds = {};
 let muted = false;
 
-
-// Shows money as whole dollars, such as $100.
+// formats money as whole dollars
 const formatMoney = (dollars) => {
     return "$" + Math.floor(dollars).toLocaleString("en-US");
 };
@@ -80,7 +74,7 @@ const pickRandom = (list) => {
     return list[Math.floor(Math.random() * list.length)];
 };
 
-// form is "initials", "wager", "choice", "next" or null. tail is "llm" or "player".
+// shows the dialog with the given form and tail
 const showDialog = (speaker, text, form, tail) => {
     elements.dialogSpeaker.textContent = speaker;
     elements.dialogText.textContent = text;
@@ -104,7 +98,7 @@ const hideDialog = () => {
     elements.dialog.hidden = true;
 };
 
-// Waits until the player clicks Next.
+// waits until the player clicks next
 const waitForNext = () => {
     elements.dialogNext.focus();
     return new Promise((resolve) => {
@@ -130,14 +124,14 @@ const updateHud = () => {
     elements.wagerAmount.textContent = formatMoney(state.wager);
 };
 
-// Counts the money up or down, like the Mario score counter.
+// counts the money up or down
 const animateMoney = (from, to) => {
     return tween(moneyCountMs, (p) => {
         setMoneyText(from + (to - from) * p);
     }, linear);
 };
 
-// Gets the character's line: from the server for some events, otherwise canned.
+// gets the house line from the server, or a canned one
 const getLlmLine = async (event) => {
     let line = "";
     if (serverLineEvents.includes(event)) {
@@ -153,14 +147,14 @@ const getLlmLine = async (event) => {
     return line;
 };
 
-// shows llm line and waits for next.
+// shows the house line and waits for next
 const showLlm = async (event) => {
     const line = await getLlmLine(event);
     showDialog("HOUSE", line, "next", "llm");
     await waitForNext();
 };
 
-// shows error and waits for next
+// shows an error and waits for next
 const showError = async (error) => {
     showDialog("HOUSE", error.message, "next", "llm");
     await waitForNext();
@@ -179,7 +173,6 @@ const showResults = (title, score, scores, links) => {
         elements.scoresList.appendChild(item);
     }
 
-    // BRIDGES links: only the ones that exist
     let anyLink = false;
     const pairs = [
         [elements.bridgesDp, links ? links.dpTable : ""],
@@ -203,8 +196,7 @@ const showResults = (title, score, scores, links) => {
     elements.restartButton.focus();
 };
 
-
-// type is "checkpoint" or "crater"
+// adds a checkpoint or crater marker
 const markers = (index, type) => {
     const marker = document.createElement("div");
     marker.className = "square reveal " + type;
@@ -213,7 +205,7 @@ const markers = (index, type) => {
     elements.course.appendChild(marker);
 };
 
-// Removes markers that scrolled off behind the player.
+// removes markers behind the player
 const pruneMarkers = () => {
     const markers = elements.course.querySelectorAll(".square");
     for (const marker of markers) {
@@ -223,7 +215,7 @@ const pruneMarkers = () => {
     }
 };
 
-// removes the crater and flag after death
+// removes markers past a square after a death
 const clearMarkersAfter = (index) => {
     const markers = elements.course.querySelectorAll(".square");
     for (const marker of markers) {
@@ -237,10 +229,9 @@ const clearWorld = () => {
     elements.course.innerHTML = "";
 };
 
-// player stays still while univers moves around them,
+// scrolls the world while the player stays still
 const setCamera = (x) => {
     cameraX = x;
-    // Lines the square under the player up with the middle of the sprite.
     const offset = elements.player.offsetLeft - (tile - spriteWidth) / 2;
     elements.course.style.transform = "translateX(" + (offset - x) + "px)";
     elements.game.style.setProperty("--scroll-x", x + "px");
@@ -251,7 +242,7 @@ const setPlayerY = (y) => {
     elements.player.style.transform = "translateY(" + (-y) + "px)";
 };
 
-// Easing functions: p goes from 0 to 1
+// easing functions: p goes from 0 to 1
 const linear = (p) => {
     return p;
 };
@@ -267,7 +258,7 @@ const easeInOut = (p) => {
     return 1 - 2 * (1 - p) * (1 - p);
 };
 
-// Runs update(p) every frame for duration ms. Finishes (resolves) when done.
+// runs update(p) every frame and resolves when done
 const tween = (duration, update, easing) => {
     return new Promise((resolve) => {
         tweens.push({
@@ -280,7 +271,7 @@ const tween = (duration, update, easing) => {
     });
 };
 
-// Advances all tweens once per frame.
+// advances all tweens once per frame
 const gameLoop = (now) => {
     for (let i = tweens.length - 1; i >= 0; i--) {
         const t = tweens[i];
@@ -303,14 +294,14 @@ const gameLoop = (now) => {
     requestAnimationFrame(gameLoop);
 };
 
-// Plays animation class on the player sprite.
+// plays an animation class on the player
 const animatePlayer = async (className, ms) => {
     elements.player.classList.add(className);
     await sleep(ms);
     elements.player.classList.remove(className);
 };
 
-// moves camera forward,
+// moves the camera forward
 const scrollBy = (distance, time) => {
     const from = cameraX;
     return tween(time, (p) => {
@@ -331,7 +322,7 @@ const hopInPlace = () => {
     }, linear);
 };
 
-// stops the timer that holds the player at top of jump.
+// stops the timer that holds the player in the air
 const cancelAir = () => {
     if (airTimer !== null) {
         clearTimeout(airTimer);
@@ -339,7 +330,7 @@ const cancelAir = () => {
     }
 };
 
-// comes back down if player didnt press forward
+// brings the player down if forward was not pressed
 const landInPlace = async () => {
     cancelAir();
     if (!inAir) {
@@ -348,13 +339,13 @@ const landInPlace = async () => {
     inAir = false;
     const startY = playerY;
     await tween(jumpFallMs, (p) => {
-        if (!inAir) {   // stop falling if a new jump starts
+        if (!inAir) {
             setPlayerY(startY * (1 - p));
         }
     }, linear);
 };
 
-// jumps over the square in front and lands on the one after it.
+// jumps over one square and lands on the next
 const jumpOver = async () => {
     const startY = playerY;
     const scrolling = scrollBy(tile * 2, jumpOverMs);
@@ -366,7 +357,7 @@ const jumpOver = async () => {
     inAir = false;
 };
 
-// explosion annimation
+// plays the explosion and screen shake
 const showExplosion = () => {
     const blast = document.createElement("div");
     blast.className = "explosion";
@@ -381,21 +372,20 @@ const showExplosion = () => {
     }, 300);
 };
 
-// reveals the mine as a crater and kills player
+// shows the crater and kills the player
 const explodePlayer = async () => {
     markers(playerPos, "crater");
     playSound("explosion");
     showExplosion();
     elements.player.classList.add("dead");
     await tween(deathFallMs, (p) => {
-        // Up first, then down off the bottom of the screen, like Mario.
         setPlayerY(Math.sin(Math.PI * p) * 80 - p * p * 300);
     }, linear);
     elements.player.style.visibility = "hidden";
     playSound("death");
 };
 
-// Floating reward text that rises and fades.
+// shows reward text that rises and fades
 const popText = (text) => {
     const pop = document.createElement("div");
     pop.className = "coin-pop";
@@ -411,14 +401,14 @@ const popText = (text) => {
 
 const bumpLevelNumber = () => {
     elements.levelNumber.classList.remove("bump");
-    void elements.levelNumber.offsetWidth;   // restarts the CSS animation
+    void elements.levelNumber.offsetWidth;
     elements.levelNumber.classList.add("bump");
     setTimeout(() => {
         elements.levelNumber.classList.remove("bump");
     }, 400);
 };
 
-// Reward pop, two hops, money counting up, level bump.
+// plays the checkpoint reward animation
 const playCheckpoint = async (reward, moneyBefore) => {
     popText("+" + formatMoney(reward));
     playSound("checkpoint");
@@ -428,7 +418,7 @@ const playCheckpoint = async (reward, moneyBefore) => {
     bumpLevelNumber();
 };
 
-// moves back to checkpoint
+// moves the player back to the last checkpoint
 const respawnAtCheckpoint = async () => {
     const from = cameraX;
     const to = lastCheckpoint * tile;
@@ -449,7 +439,7 @@ const respawnAtCheckpoint = async () => {
     elements.player.style.visibility = "visible";
 };
 
-// Plays the move the server decided, then explodes the player if the server says so.
+// plays the server's move, then the explosion if any
 const playMove = async (result) => {
     if (result.move === "hop") {
         if (!inAir) {
@@ -471,15 +461,10 @@ const playMove = async (result) => {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Audio
-// ---------------------------------------------------------------------------
-
 const initAudio = () => {
     for (const name in soundFiles) {
         const audio = new Audio(soundFiles[name]);
         audio.preload = "auto";
-        // A missing file is skipped quietly.
         audio.addEventListener("error", () => {
             sounds[name] = null;
         });
@@ -491,14 +476,13 @@ const initAudio = () => {
     }
 };
 
-// Starts the looping music. Call after a click: browsers block sound before that.
+// starts the music (needs a click first)
 const startMusic = () => {
     const music = sounds.music;
     if (!music || !music.paused) {
         return;
     }
     music.play().catch(() => {
-        // the browser refused or the file is missing: play on without music
     });
 };
 
@@ -515,7 +499,7 @@ const toggleMute = () => {
         elements.muteButton.textContent = "Mute";
     }
     elements.muteButton.setAttribute("aria-pressed", String(muted));
-    elements.muteButton.blur();   // so the arrow keys go back to the game
+    elements.muteButton.blur();
 };
 
 const playSound = (name) => {
@@ -525,13 +509,8 @@ const playSound = (name) => {
     }
     sound.currentTime = 0;
     sound.play().catch(() => {
-        // ignore: sound is optional
     });
 };
-
-// ---------------------------------------------------------------------------
-// Game flow
-// ---------------------------------------------------------------------------
 
 const promptInitials = () => {
     inputLocked = true;
@@ -575,7 +554,7 @@ const startNewGame = async (initials) => {
     promptWager();
 };
 
-// Shows the odds and the wager form.
+// shows the odds and the wager form
 const promptWager = () => {
     inputLocked = true;
     showDialog("HOUSE", "Place your wager. Whole dollars, from $1 to " + formatMoney(state.money) + ".", "wager", "llm");
@@ -601,7 +580,7 @@ const submitWager = async (amount) => {
         result = await api.placeWager(amount);
     } catch (error) {
         busy = false;
-        elements.dialogText.textContent = error.message;   // keep the wager form open
+        elements.dialogText.textContent = error.message;
         return;
     }
     busy = false;
@@ -626,7 +605,7 @@ const onContinueClicked = () => {
     promptWager();
 };
 
-// First click: the LLM tries to talk the player out of it. Second click: exit.
+// first click lets the house object; second click exits
 const onExitClicked = async () => {
     if (busy) {
         return;
@@ -638,7 +617,6 @@ const onExitClicked = async () => {
         try {
             await api.askToExit();
         } catch (error) {
-            // still show a canned line below
         }
         const line = await getLlmLine("exit");
         busy = false;
@@ -658,8 +636,7 @@ const onExitClicked = async () => {
     showResults("You cashed out", result.score, result.scores, result.bridges);
 };
 
-// Sends "up" or "land" after any earlier one, so the server sees them in order.
-// A failed request is ignored: Forward then simply walks.
+// sends up or land to the server in order
 const queueAirStep = (action) => {
     airRequests = airRequests.then(() => {
         return api.takeStep(action).catch(() => {
@@ -668,38 +645,38 @@ const queueAirStep = (action) => {
     });
 };
 
-// On Up: tell the server, raise the player, and hang in the air.
+// starts a jump and holds the player in the air
 const startJump = () => {
     inAir = true;
     playSound("jump");
     queueAirStep("up");
     const startY = playerY;
     tween(jumpRiseMs, (p) => {
-        if (airTimer !== null) {   // stop rising once Forward is pressed or the player lands
+        if (airTimer !== null) {
             setPlayerY(startY + (jumpHeight - startY) * p);
         }
     }, easeOut);
     airTimer = setTimeout(() => {
         airTimer = null;
-        queueAirStep("land");   // the server closes the jump window too
+        queueAirStep("land");
         landInPlace();
     }, jumpAirMs);
 };
 
-// On Forward: ask the server, play the move, then handle the outcome.
+// asks the server to move, plays it, and handles the outcome
 const moveForward = async () => {
     inputLocked = true;
     cancelAir();
 
     let result = null;
     try {
-        await airRequests;   // the server must hear about Up (and Land) before Forward
+        await airRequests;
         result = await api.takeStep("forward");
     } catch (error) {
         await landInPlace();
         await showError(error);
         if (error.status === 404) {
-            promptInitials();   // the session expired
+            promptInitials();
         } else {
             inputLocked = false;
         }
@@ -723,7 +700,7 @@ const handleAction = (action) => {
     }
 };
 
-// Chooses what happens next.
+// decides what happens after a move
 const resolveOutcome = async (result) => {
     if (result.outcome === "checkpoint") {
         await handleCheckpoint(result);
@@ -743,7 +720,7 @@ const handleCheckpoint = async (result) => {
     state = result.state;
     lastCheckpoint = state.checkpointPosition;
     updateHud();
-    setMoneyText(moneyBefore);   // animateMoney counts it up
+    setMoneyText(moneyBefore);
     await playCheckpoint(result.reward, moneyBefore);
 
     exitAsked = false;
@@ -751,7 +728,7 @@ const handleCheckpoint = async (result) => {
     promptCheckpointChoice(line);
 };
 
-// After a death the player may wager again or cash out with what is left.
+// respawns the player, then offers continue or exit
 const handleDeath = async (result) => {
     state = result.state;
     lastCheckpoint = state.checkpointPosition;
@@ -776,12 +753,8 @@ const handleGameOver = async (result) => {
     } catch (error) {
         scores = [];
     }
-    showResults("Game over", 0, scores, result.bridges);   // score $0, not saved
+    showResults("Game over", 0, scores, result.bridges);
 };
-
-// ---------------------------------------------------------------------------
-// Input and start-up
-// ---------------------------------------------------------------------------
 
 const onKeyDown = (event) => {
     if (event.repeat || inputLocked) {
@@ -796,7 +769,7 @@ const onKeyDown = (event) => {
     }
 };
 
-// Letters only, upper case, 3 characters.
+// keeps up to 3 letters, upper-cased
 const sanitizeInitials = (text) => {
     return text.replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 3);
 };
@@ -842,7 +815,7 @@ const bindEvents = () => {
     elements.initialsForm.addEventListener("submit", (event) => {
         event.preventDefault();
         const initials = sanitizeInitials(elements.initialsInput.value);
-        startMusic();   // the click on Start lets the browser play sound
+        startMusic();
         startNewGame(initials);
     });
 
@@ -878,13 +851,12 @@ const bindEvents = () => {
 
     elements.muteButton.addEventListener("click", toggleMute);
 
-    // The player sprite moves on small screens, so line the world up again.
     window.addEventListener("resize", () => {
         setCamera(cameraX);
     });
 };
 
-// Runs once when the page loads.
+// sets up the page once it loads
 const boot = () => {
     cacheElements();
     initAudio();

@@ -1,16 +1,12 @@
 const api = (function () {
-    // Empty = same address as the page. If the game page and the server are on
-    // different addresses (for example a forwarded Codespaces port), put the
-    // full server address here, such as "https://example-8080.app.github.dev".
     const SERVER_URL = "";
 
-    const REQUEST_TIMEOUT_MS = 20000;   // exit and game over wait up to 10 s for BRIDGES
+    const REQUEST_TIMEOUT_MS = 20000;
     const DIALOGUE_POLL_MS = 400;
     const DIALOGUE_MAX_WAIT_MS = 5000;
 
     let sessionId = null;
 
-    // Thrown for any failed request so game.js can catch one kind of error.
     class ApiError extends Error {
         constructor(message, status) {
             super(message);
@@ -18,8 +14,6 @@ const api = (function () {
             this.status = status;
         }
     }
-
-    // Low-level request helpers (nothing outside this file uses these)
 
     async function request(method, route, data) {
         const controller = new AbortController();
@@ -79,7 +73,7 @@ const api = (function () {
         return sessionId;
     }
 
-    // Always hand game.js the same shape, whatever the server left out.
+    // gives game.js the same link shape every time
     function normalizeBridges(raw) {
         if (raw === null || raw === undefined) {
             return null;
@@ -97,16 +91,14 @@ const api = (function () {
         });
     }
 
-    // Public functions (one per server route)
-
-    // Begin a game. Returns { sessionId, state }.
+    // starts a game and returns the session id and state
     async function startGame(initials) {
         const result = await post("/start", { initials: initials });
         sessionId = result.sessionId;
         return result;
     }
 
-    // Place a wager in whole dollars. Returns { state }.
+    // places a wager in whole dollars
     async function placeWager(wager) {
         return post("/wager", {
             sessionId: requireSession(),
@@ -114,9 +106,7 @@ const api = (function () {
         });
     }
 
-    // Move. action is "forward", "up", or "land" (closes the jump window).
-    // Returns { move, exploded, outcome, reward, state, bridges }.
-    // When the game is over the session ends on this side too.
+    // sends forward, up or land and returns the result; ends the session on game over
     async function takeStep(action) {
         const result = await post("/step", {
             sessionId: requireSession(),
@@ -129,15 +119,13 @@ const api = (function () {
         return result;
     }
 
-    // Ask once for the LLM character's line. Returns "" if it is not ready.
+    // asks once for the house line; empty if not ready
     async function pollDialogue() {
         const result = await post("/dialogue", { sessionId: requireSession() });
         return result.line || "";
     }
 
-    // Keep asking until a line arrives or the wait runs out. Returns "" on
-    // timeout, and the game should carry on without dialogue. The server sends
-    // a canned line itself if the LLM fails, so "" is rare.
+    // polls for the house line until it arrives or times out
     async function waitForDialogue() {
         const deadline = Date.now() + DIALOGUE_MAX_WAIT_MS;
         while (Date.now() < deadline) {
@@ -150,14 +138,12 @@ const api = (function () {
         return "";
     }
 
-    // First click on Exit: lets the LLM character try to change the player's
-    // mind. The player stays in the game. Fetch the line with waitForDialogue.
+    // first exit click: lets the house try to change the player's mind
     async function askToExit() {
         return post("/exit", { sessionId: requireSession(), confirmed: false });
     }
 
-    // Exit at a checkpoint or right after a death. Returns { exited, score, scores, bridges } and
-    // ends the session on this side.
+    // exits the game, returns the score, and ends the session
     async function exitGame() {
         const result = await post("/exit", { sessionId: requireSession() });
         result.bridges = normalizeBridges(result.bridges);
@@ -165,13 +151,13 @@ const api = (function () {
         return result;
     }
 
-    // High score list. Works without a game in progress.
+    // returns the high score list
     async function getScores() {
         const result = await request("GET", "/scores");
         return result.scores || [];
     }
 
-    // Call after a game over so the next startGame begins clean.
+    // clears the session so the next game starts clean
     function endSession() {
         sessionId = null;
     }

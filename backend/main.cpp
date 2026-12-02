@@ -1,42 +1,6 @@
-// main.cpp - HTTP server and routes for the Wager Platformer.
-//
-// One program serves everything: the JSON routes below AND the frontend files
-// (index.html, style.css, game.js, api.js). Because the page and the routes
-// share one address, the browser needs no CORS setup and api.js can leave
-// SERVER_URL empty. This is the simplest setup for a GitHub Codespace.
-//
-// ----------------------------------------------------------------------------
-// BUILD (from the backend/ folder; needs libssl-dev and libcurl4-openssl-dev)
-//   ./build.sh          finds BRIDGES in ~/bridges-cxx if it is there
-// or by hand (one command, one line):
-//   g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT -I/path/to/bridges/include
-//       main.cpp -o wager_server -lssl -lcrypto -lcurl
-// While BRIDGES is not installed yet, add -DWAGER_NO_BRIDGES and drop the
-// BRIDGES include and -lcurl; everything else still works.
-// Without -DCPPHTTPLIB_OPENSSL_SUPPORT the LLM cannot reach the HTTPS API.
-//
-// RUN
-//   ANTHROPIC_API_KEY=...  BRIDGES_USER_ID=...  BRIDGES_API_KEY=...  ./wager_server
-// In a Codespace, set these as Codespaces secrets instead. All three are
-// optional: without an LLM key the HOUSE character uses its canned lines, and
-// without BRIDGES credentials the visualization is skipped.
-//
-// OPTIONAL ENVIRONMENT VARIABLES
-//   PORT          port to listen on (default config::PORT)
-//   FRONTEND_DIR  folder holding index.html (default: found automatically)
-//   SCORES_FILE   high score file (default scores.txt in the current folder)
-//   WAGER_SEED    fixed random seed, for repeatable testing only
-// ----------------------------------------------------------------------------
-//
-// MONEY is whole dollars everywhere. llm_client.h and bridgesView.h still
-// count in cents, so this file multiplies by 100 when it hands money to them.
-//
-// REPLIES (names from blueprint.md)
-//   state   { initials, money, wager, level, position, checkpointPosition, phase, odds }
-//   /step   { move: "walk"|"hop"|"jump"|"none", exploded, outcome: "continue"|"checkpoint"|"died"|"gameover",
-//             reward, state, bridges }
-
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -53,38 +17,38 @@
 #include <vector>
 
 #include "config.h"
-#include "httplib.h"
-#include "json.hpp"
+#include "third_party/httplib.h"
+#include "third_party/json.hpp"
 
-#include "llmClient.h"
-#include "gameState.h"   // also includes probability.h
+#include "llm_client.h"
+#include "probability.h"
+#include "game_state.h"
 
-// BRIDGES is large, so it is included here and only here. The teammate's file
-// is named bridgesView.h while the README says bridges_view.h; accept either.
+// The BRIDGES header is named bridgesView.h; the README says bridges_view.h. Accept either.
 #ifndef WAGER_NO_BRIDGES
 #  if __has_include("bridgesView.h")
 #    include "bridgesView.h"
 #  else
-#    include "bridgesView.h"
+#    include "bridges_view.h"
 #  endif
 #endif
 
 using namespace std;
+using namespace wager;
 
 namespace {
 
 using json = nlohmann::json;
-using steadyClock = chrono::steady_clock;
+using Clock = chrono::steady_clock;
 namespace fs = filesystem;
 
-constexpr size_t maxSessions = 500;
-constexpr auto sessionIdleLimit = chrono::hours(2);
-constexpr int bridgesWaitSeconds = 10;     // how long a response waits for the BRIDGES upload
-constexpr size_t maxBodyBytes = 4096;
+constexpr size_t MAX_SESSIONS = 500;
+constexpr auto SESSION_IDLE_LIMIT = chrono::hours(2);
+constexpr int BRIDGES_WAIT_SECONDS = 15;     // four uploads
+constexpr size_t MAX_BODY_BYTES = 4096;
 
-LlmClient llm;
+LlmClient g_llm;
 
-// 32 hex characters from the operating system's random source.
 string newSessionId() {
     random_device device;
     char text[40];
@@ -92,34 +56,33 @@ string newSessionId() {
     return text;
 }
 
+// ---- sessions (one per player) --------------------------------------------
 
-// Sessions: one per player
-
-
-struct playerSession {
-    mutex mu;                 // held while a route reads or changes this game
-    gameState game;
-    steadyClock::time_point lastUsed = steadyClock::now();
+struct Session {
+    mutex mu;                       // held while a route uses this game
+    GameState game;                 // owns the money, the hidden mines and its own random numbers
+    int lastLevel = 1;              // stretch shown in the recursion tree
+    Clock::time_point lastUsed = Clock::now();
 };
 
-class sessionStore {
+class SessionStore {
 public:
-    // Returns null when the server is full.
-    pair<string, shared_ptr<playerSession>> create() {
+    // Returns a null session when the server is full.
+    pair<string, shared_ptr<Session>> create() {
         lock_guard<mutex> lock(mu_);
-        if (sessions_.size() >= maxSessions) dropIdle();
-        if (sessions_.size() >= maxSessions) return {"", nullptr};
+        if (sessions_.size() >= MAX_SESSIONS) dropIdle();
+        if (sessions_.size() >= MAX_SESSIONS) return {"", nullptr};
         string id = newSessionId();
-        auto session = make_shared<playerSession>();
+        auto session = make_shared<Session>();
         sessions_[id] = session;
         return {id, session};
     }
 
-    shared_ptr<playerSession> find(const string& id) {
+    shared_ptr<Session> find(const string& id) {
         lock_guard<mutex> lock(mu_);
         auto it = sessions_.find(id);
         if (it == sessions_.end()) return nullptr;
-        it->second->lastUsed = steadyClock::now();
+        it->second->lastUsed = Clock::now();
         return it->second;
     }
 
@@ -130,10 +93,10 @@ public:
 
 private:
     void dropIdle() {
-        const auto now = steadyClock::now();
+        const auto now = Clock::now();
         for (auto it = sessions_.begin(); it != sessions_.end();) {
-            if (now - it->second->lastUsed > sessionIdleLimit) {
-                llm.endSession(it->first);
+            if (now - it->second->lastUsed > SESSION_IDLE_LIMIT) {
+                g_llm.endSession(it->first);
                 it = sessions_.erase(it);
             } else {
                 ++it;
@@ -142,93 +105,70 @@ private:
     }
 
     mutex mu_;
-    unordered_map<string, shared_ptr<playerSession>> sessions_;
+    unordered_map<string, shared_ptr<Session>> sessions_;
 };
 
-sessionStore sessions;
+SessionStore g_sessions;
 
-json scoresToJson(const vector<scoreEntry>& scores) {
-    json list = json::array();
-    for (const scoreEntry& s : scores) list.push_back({{"initials", s.initials}, {"money", s.money}});
-    return list;
-}
-
-// What the browser is allowed to see. The hidden squares are never sent.
-json stateToJson(const gameState& g) {
-    return {{"initials", g.initials},
-            {"money", g.money},
-            {"wager", g.wagerAmount},
-            {"level", g.level},
-            {"position", g.position},
-            {"checkpointPosition", g.checkpointPosition},
-            {"phase", toString(g.phase)},
-            {"odds", g.odds}};
-}
-
-// BRIDGES (runs once, when the game ends)
+// ---- BRIDGES (once, when the game ends) -----------------------------------
 
 #ifndef WAGER_NO_BRIDGES
 
-// Call with the session locked: copies everything BRIDGES needs.
-bridges_view::GameData buildBridgesData(playerSession& s) {
+// Call with the session locked.
+bridges_view::GameData buildBridgesData(const Session& s) {
     bridges_view::GameData data;
-    // The recursion tree fills this level's row first, so the table is copied after it.
-    const vector<probability::treeNode> tree = probability::recursionTree(s.game.dp, s.game.level);
-    data.dpTable = s.game.dp;
-    for (const probability::treeNode& n : tree) {
+    data.dpTable = probability::dpTable();
+    for (const probability::TreeNode& n : probability::recursionTree(s.lastLevel)) {
         bridges_view::RecursionNode node;
         node.label = n.label;
         node.left = n.left;
         node.right = n.right;
         data.recursionTree.push_back(node);
     }
-    // One history point per finished stretch: stretch number 1, 2, 3, ...
-    for (size_t i = 0; i < s.game.history.size(); ++i) {
-        const historyPoint& point = s.game.history[i];
-        data.stretchNumber.push_back(static_cast<int>(i + 1));
-        data.survivalProbability.push_back(point.probability);
-        data.moneyCents.push_back(point.money * 100);   // bridgesView.h counts in cents
+    int number = 0;
+    for (const HistoryPoint& h : s.game.history) {
+        data.stretchNumber.push_back(++number);
+        data.survivalProbability.push_back(h.survivalProb);
+        data.moneyCents.push_back(h.moneyCents);
     }
     return data;
 }
 
-// Uploads on a separate thread and waits a few seconds for the links. If the
-// upload is slow the response goes out without them and the thread finishes
-// on its own. Never throws; failures come back in "error".
+// Uploads on a thread and waits a few seconds for the links. If it is slow, the
+// response goes out without them. Never throws.
 json runBridges(bridges_view::GameData data) {
-    auto linkPromise = make_shared<promise<bridges_view::Links>>();
-    future<bridges_view::Links> linkFuture = linkPromise->get_future();
-    thread([linkPromise, data]() {
+    auto result = make_shared<promise<bridges_view::Links>>();
+    future<bridges_view::Links> links = result->get_future();
+    thread([result, data]() {
         try {
-            linkPromise->set_value(bridges_view::visualizeGame(data));
+            result->set_value(bridges_view::visualizeGame(data));
         } catch (...) {
             bridges_view::Links failed;
             failed.error = "BRIDGES upload failed.";
-            linkPromise->set_value(failed);
+            result->set_value(failed);
         }
     }).detach();
 
-    if (linkFuture.wait_for(chrono::seconds(bridgesWaitSeconds)) != future_status::ready) {
-        return json::object({{"dpTable", ""}, {"recursionTree", ""}, {"lineChart", ""},
+    if (links.wait_for(chrono::seconds(BRIDGES_WAIT_SECONDS)) != future_status::ready) {
+        return json::object({{"dpTable", ""}, {"recursionTree", ""}, {"lineChart", ""}, {"programMap", ""},
                              {"error", "The BRIDGES upload is taking too long."}});
     }
-    const bridges_view::Links links = linkFuture.get();
-    json out = {{"dpTable", links.dpTable}, {"recursionTree", links.recursionTree},
-                {"lineChart", links.lineChart}};
-    if (!links.error.empty()) out["error"] = links.error;
+    const bridges_view::Links done = links.get();
+    json out = {{"dpTable", done.dpTable}, {"recursionTree", done.recursionTree},
+                {"lineChart", done.lineChart}, {"programMap", done.programMap}};
+    if (!done.error.empty()) out["error"] = done.error;
     return out;
 }
 
 #else
 
-struct noBridgesData {};
-noBridgesData buildBridgesData(playerSession&) { return {}; }
-json runBridges(noBridgesData) { return nullptr; }   // JSON null: no links
+struct NoBridgesData {};
+NoBridgesData buildBridgesData(const Session&) { return {}; }
+json runBridges(NoBridgesData) { return nullptr; }
 
 #endif
 
-
-// Small helpers for routes
+// ---- helpers --------------------------------------------------------------
 
 void sendJson(httplib::Response& res, int status, const json& body) {
     res.status = status;
@@ -248,94 +188,122 @@ bool parseBody(const httplib::Request& req, httplib::Response& res, json& body) 
     return true;
 }
 
-// Finds the session named in the body, or answers with the right error.
-shared_ptr<playerSession> findSession(const json& body, httplib::Response& res, string& id) {
+// Finds the session named in the body, or sends the error.
+shared_ptr<Session> findSession(const json& body, httplib::Response& res, string& id) {
     if (!body.contains("sessionId") || !body["sessionId"].is_string()) {
         sendError(res, 400, "sessionId is required.");
         return nullptr;
     }
     id = body["sessionId"].get<string>();
-    shared_ptr<playerSession> session = sessions.find(id);
+    shared_ptr<Session> session = g_sessions.find(id);
     if (!session) sendError(res, 404, "Unknown or expired session. Start a new game.");
     return session;
 }
 
-// llm_client.h counts in cents, so dollars are multiplied by 100 here.
-LlmContext makeContext(LlmEvent event, const gameState& g) {
+// 1 to 3 letters, upper-cased. Empty means invalid.
+string cleanInitials(const string& raw) {
+    if (raw.empty() || raw.size() > 3) return "";
+    string out;
+    for (unsigned char c : raw) {
+        if (c > 127 || !isalpha(c)) return "";
+        out += static_cast<char>(toupper(c));
+    }
+    return out;
+}
+
+// Never includes the rolled stretch, so the browser cannot read the mines ahead of time.
+// Money is in cents; odds are the survival probability of the next stretch.
+json stateToJson(const GameState& g) {
+    return {{"initials", g.initials}, {"money", g.moneyCents}, {"wager", g.wagerCents},
+            {"level", g.level}, {"position", g.position}, {"checkpointStart", g.checkpointStart},
+            {"phase", toString(g.phase)}, {"odds", g.odds}};
+}
+
+json scoresToJson() {
+    json list = json::array();
+    for (const ScoreEntry& s : topScores()) list.push_back({{"initials", s.initials}, {"scoreCents", s.cents}});
+    return list;
+}
+
+LlmContext makeContext(LlmEvent event, const GameState& g) {
     LlmContext ctx;
     ctx.event = event;
-    ctx.balanceCents = static_cast<long>(g.money * 100);
-    ctx.startCents = static_cast<long>(wager::START_MONEY * 100);
-    ctx.lastWagerCents = static_cast<long>(g.lastWager * 100);
+    ctx.balanceCents = g.moneyCents;
+    ctx.startCents = START_MONEY_CENTS;
+    ctx.lastWagerCents = g.lastWagerCents;
     ctx.lastOdds = g.lastOdds;
     ctx.lastWon = g.lastWon;
-    ctx.lastProfitCents = static_cast<long>(g.lastProfit * 100);
+    ctx.lastProfitCents = g.lastProfitCents;
     ctx.nextOdds = g.odds;
     ctx.deaths = g.deaths;
     ctx.checkpoints = g.checkpointsReached;
     return ctx;
 }
 
-// Routes
+// ---- routes ---------------------------------------------------------------
 
-// POST /start   { initials }  ->  { sessionId, state }
+// POST /start  { initials } -> { sessionId, state }
 void routeStart(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    string initials;
-    if (body.contains("initials") && body["initials"].is_string()) {
-        initials = body["initials"].get<string>();
+    if (!body.contains("initials") || !body["initials"].is_string()) {
+        return sendError(res, 400, "initials is required.");
     }
+    const string initials = cleanInitials(body["initials"].get<string>());
+    if (initials.empty()) return sendError(res, 400, "Initials must be 1 to 3 letters.");
 
-    auto created = sessions.create();
+    auto created = g_sessions.create();
     if (!created.second) return sendError(res, 503, "The server is full. Try again soon.");
 
-    playerSession& s = *created.second;
+    Session& s = *created.second;
     lock_guard<mutex> lock(s.mu);
-    const char* seed = getenv("WAGER_SEED");
-    if (seed != nullptr && *seed != '\0') {
-        s.game.seedRandom(static_cast<unsigned>(strtoul(seed, nullptr, 10)));
+    static atomic<unsigned long long> counter{0};
+    if (const char* seed = getenv("WAGER_SEED")) {      // testing only: repeatable mines
+        s.game.rng.seed(strtoull(seed, nullptr, 10) + counter++);
     }
-    s.game.startGame(initials);   // cleans the initials ("AAA" if empty)
-    llm.requestLine(created.first, makeContext(LlmEvent::BeforeWager, s.game));
+    s.game.startGame(initials);
+    g_llm.requestLine(created.first, makeContext(LlmEvent::BeforeWager, s.game));
 
     sendJson(res, 200, {{"sessionId", created.first}, {"state", stateToJson(s.game)}});
 }
 
-// POST /wager   { sessionId, wager }  ->  { state }
-// The server rolls the 10 squares here and keeps them secret.
+// POST /wager  { sessionId, wagerCents } -> { state }
+// Rolls all 10 squares here and keeps them on the server.
 void routeWager(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
     string id;
-    shared_ptr<playerSession> session = findSession(body, res, id);
+    shared_ptr<Session> session = findSession(body, res, id);
     if (!session) return;
-    if (!body.contains("wager") || !body["wager"].is_number_integer()) {
-        return sendError(res, 400, "The wager must be a whole number of dollars.");
+    if (!body.contains("wagerCents") || !body["wagerCents"].is_number_integer()) {
+        return sendError(res, 400, "wagerCents must be a whole number of cents.");
     }
-    const long long amount = body["wager"].get<long long>();
 
     lock_guard<mutex> lock(session->mu);
-    const string problem = session->game.placeWager(amount);
-    if (!problem.empty()) return sendError(res, 409, problem);
+    GameState& g = session->game;
+    string error;
+    if (!g.placeWager(body["wagerCents"].get<long long>(), error)) return sendError(res, 409, error);
+    session->lastLevel = g.level;
 
-    sendJson(res, 200, {{"state", stateToJson(session->game)}});
+    sendJson(res, 200, {{"state", stateToJson(g)}});
 }
 
-// POST /step   { sessionId, action: "forward" | "up" | "land" }
-//   "land" closes the jump window when the browser lands the player.
-//   -> { move, exploded, outcome, reward, state, bridges }
-// bridges is filled in only when the outcome is "gameover".
+// POST /step  { sessionId, action: "forward" | "up" }
+//   -> { move, exploded, outcome, rewardCents, state, bridges, scores }
+//   move:    "walk" | "hop" (Up) | "jump" (Forward right after Up: jumped over a square)
+//   outcome: "continue" | "checkpoint" | "died" | "gameover"
+//   Mine positions are never sent. The browser only learns whether the player exploded.
+//   bridges and scores: only when outcome is "gameover" (no score is saved on game over).
 void routeStep(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
     string id;
-    shared_ptr<playerSession> session = findSession(body, res, id);
+    shared_ptr<Session> session = findSession(body, res, id);
     if (!session) return;
-    playerAction action = playerAction::forward;
+    Action action;
     if (!body.contains("action") || !body["action"].is_string() ||
         !actionFromString(body["action"].get<string>(), action)) {
-        return sendError(res, 400, "action must be \"forward\", \"up\" or \"land\".");
+        return sendError(res, 400, "action must be \"forward\" or \"up\".");
     }
 
     json reply;
@@ -343,107 +311,97 @@ void routeStep(const httplib::Request& req, httplib::Response& res) {
 #ifndef WAGER_NO_BRIDGES
     bridges_view::GameData bridgesData;
 #else
-    noBridgesData bridgesData;
+    NoBridgesData bridgesData;
 #endif
     {
         lock_guard<mutex> lock(session->mu);
-        gameState& g = session->game;
-        const stepOutcome out = g.step(action);
+        GameState& g = session->game;
+        const StepOutcome out = g.step(action);
         if (!out.valid) return sendError(res, 409, out.error);
 
-        if (out.outcome == outcomeKind::died) {
-            llm.requestLine(id, makeContext(LlmEvent::AfterDeath, g));
-        } else if (out.outcome == outcomeKind::checkpoint) {
-            const LlmEvent event = (g.money > wager::START_MONEY) ? LlmEvent::PlayerAhead : LlmEvent::Checkpoint;
-            llm.requestLine(id, makeContext(event, g));
+        if (out.outcome == Outcome::Died) {
+            g_llm.requestLine(id, makeContext(LlmEvent::AfterDeath, g));
+        } else if (out.outcome == Outcome::Checkpoint) {
+            const LlmEvent event = (g.moneyCents > START_MONEY_CENTS) ? LlmEvent::PlayerAhead : LlmEvent::Checkpoint;
+            g_llm.requestLine(id, makeContext(event, g));
         }
 
-        reply = {{"move", toString(out.move)},
-                 {"exploded", out.exploded},
-                 {"outcome", toString(out.outcome)},
-                 {"reward", out.reward},
-                 {"state", stateToJson(g)},
-                 {"bridges", nullptr}};
+        reply = {{"move", toString(out.move)}, {"exploded", out.exploded},
+                 {"outcome", toString(out.outcome)}, {"rewardCents", out.rewardCents},
+                 {"state", stateToJson(g)}};
 
-        if (out.outcome == outcomeKind::gameOver) {   // the game ends here: no score is saved
+        if (out.outcome == Outcome::GameOver) {         // no score is saved on game over
             gameOver = true;
             bridgesData = buildBridgesData(*session);
-            llm.endSession(id);
+            g_llm.endSession(id);
         }
     }
     if (gameOver) {
-        reply["bridges"] = runBridges(move(bridgesData));   // lock is released while uploading
-        sessions.remove(id);
+        reply["scores"] = scoresToJson();
+        reply["bridges"] = runBridges(move(bridgesData));   // session unlocked while uploading
+        g_sessions.remove(id);
     }
     sendJson(res, 200, reply);
 }
 
-// POST /dialogue   { sessionId }  ->  { line }     line is "" while the LLM is thinking
+// POST /dialogue  { sessionId } -> { line }   ("" while the LLM is still thinking)
 void routeDialogue(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
     string id;
     if (!findSession(body, res, id)) return;
-    sendJson(res, 200, {{"line", llm.pollLine(id)}});
+    sendJson(res, 200, {{"line", g_llm.pollLine(id)}});
 }
 
-// POST /exit   { sessionId, confirmed? }   (at a checkpoint, or right after a death)
-//   confirmed omitted or true: leave the game, save the score, run BRIDGES.
-//     -> { exited: true, score, scores, bridges }
-//   confirmed false: the player only clicked Exit. HOUSE gets one attempt to
-//     change their mind (poll /dialogue for it); the game goes on.
-//     -> { exited: false }
+// POST /exit  { sessionId, confirmed? }
+//   confirmed omitted or true: exit, save the score, run BRIDGES
+//                              -> { exited: true, scoreCents, scores, bridges }
+//   confirmed false: only asks HOUSE to talk the player out of it  -> { exited: false }
 void routeExit(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
     string id;
-    shared_ptr<playerSession> session = findSession(body, res, id);
+    shared_ptr<Session> session = findSession(body, res, id);
     if (!session) return;
     const bool confirmed = !(body.contains("confirmed") && body["confirmed"] == false);
 
 #ifndef WAGER_NO_BRIDGES
     bridges_view::GameData bridgesData;
 #else
-    noBridgesData bridgesData;
+    NoBridgesData bridgesData;
 #endif
     long long score = 0;
-    string initials;
     {
         lock_guard<mutex> lock(session->mu);
-        gameState& g = session->game;
+        GameState& g = session->game;
+        if (g.phase != Phase::Checkpoint) return sendError(res, 409, "You can only exit at a checkpoint.");
 
         if (!confirmed) {
-            if (!g.canExit()) return sendError(res, 409, "You can only exit at a checkpoint or right after a death.");
-            llm.requestLine(id, makeContext(LlmEvent::TryingToExit, g));
+            g_llm.requestLine(id, makeContext(LlmEvent::TryingToExit, g));
             return sendJson(res, 200, {{"exited", false}});
         }
-        const string problem = g.exitGame();
-        if (!problem.empty()) return sendError(res, 409, problem);
-
-        score = g.finalScore;
-        initials = g.initials;
+        string error;
+        if (!g.exitGame(error)) return sendError(res, 409, error);
+        score = g.finalScoreCents;
+        saveScore(g.initials, score);
         bridgesData = buildBridgesData(*session);
-        llm.endSession(id);
+        g_llm.endSession(id);
     }
-    sessions.remove(id);
-    saveScore(initials, score);
+    g_sessions.remove(id);
 
-    json reply = {{"exited", true}, {"score", score},
-                  {"scores", scoresToJson(topScores(wager::TOP_SCORES_SHOWN))}};
+    json reply = {{"exited", true}, {"scoreCents", score}, {"scores", scoresToJson()}};
     reply["bridges"] = runBridges(move(bridgesData));
     sendJson(res, 200, reply);
 }
 
-// GET /scores   ->  { scores: [ { initials, money }, ... ] }
+// GET /scores -> { scores: [ { initials, scoreCents } ] }
 void routeScores(const httplib::Request&, httplib::Response& res) {
-    sendJson(res, 200, {{"scores", scoresToJson(topScores(wager::TOP_SCORES_SHOWN))}});
+    sendJson(res, 200, {{"scores", scoresToJson()}});
 }
 
-// Startup
+// ---- startup --------------------------------------------------------------
 
-// The folder that holds index.html: FRONTEND_DIR, or the first of the usual
-// places that has one. Never falls back to the repository root, so the C++
-// sources are not served by accident.
+// Folder with index.html: FRONTEND_DIR, else the usual places (never the repo root).
 string findFrontendDir() {
     vector<string> candidates;
     if (const char* env = getenv("FRONTEND_DIR")) {
@@ -453,6 +411,9 @@ string findFrontendDir() {
         }
         candidates.push_back(env);
     }
+#ifdef WAGER_FRONTEND_DIR
+    candidates.push_back(WAGER_FRONTEND_DIR);   // set by CMake, so the server can start from any folder
+#endif
     for (const char* dir : {"../Frontend", "../frontend", "Frontend", "frontend"}) candidates.push_back(dir);
     for (const string& dir : candidates) {
         error_code ignored;
@@ -471,12 +432,10 @@ int main() {
     }
 
     httplib::Server server;
-    server.set_payload_max_length(maxBodyBytes);
+    server.set_payload_max_length(MAX_BODY_BYTES);
 
-    // httplib sets SO_REUSEPORT by default, which lets a second copy of this
-    // program listen on the same port and quietly split the traffic with the
-    // first one (sessions would "expire" at random). Use SO_REUSEADDR only, so
-    // starting a second copy fails with a clear message instead.
+    // httplib's default SO_REUSEPORT lets two copies share a port and split the
+    // traffic (sessions would vanish at random). SO_REUSEADDR makes the second copy fail.
     server.set_socket_options([](auto sock) {
         httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
     });
@@ -487,7 +446,7 @@ int main() {
     server.set_error_handler([](const httplib::Request& req, httplib::Response& res) {
         if (res.body.empty()) sendError(res, res.status, "Not found: " + req.path);
     });
-    // The team edits the frontend while the server runs: never let the browser reuse an old copy.
+    // Frontend files change while the team works: don't let the browser cache them.
     server.set_post_routing_handler([](const httplib::Request&, httplib::Response& res) {
         res.set_header("Cache-Control", "no-cache");
     });
@@ -502,27 +461,15 @@ int main() {
     const string frontend = findFrontendDir();
     if (frontend.empty()) {
         cerr << "Frontend folder not found (no index.html). Only the routes are being served.\n"
-                  << "Set FRONTEND_DIR to the folder that holds index.html.\n";
+             << "Set FRONTEND_DIR to the folder that holds index.html.\n";
     } else if (!server.set_mount_point("/", frontend)) {
         cerr << "Could not serve the frontend folder: " << frontend << "\n";
     } else {
         cout << "Serving the frontend from " << fs::absolute(frontend).lexically_normal().string() << "\n";
     }
 
-    // The Anthropic API is HTTPS only, so httplib needs OpenSSL to reach it.
-    string llmStatus = "enabled";
-    if (config::llmApiKey().empty()) {
-        llmStatus = "no ANTHROPIC_API_KEY set, using canned lines";
-    }
-#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
-    else if (config::llmHost().rfind("https://", 0) == 0) {
-        llmStatus = "key found, but this build has no HTTPS support, using canned lines "
-                    "(rebuild with backend/build.sh)";
-    }
-#endif
     cout << "Wager Platformer server on port " << port << "\n"
-              << "  Scores:  " << scoresFilePath() << "\n"
-              << "  LLM:     " << llmStatus << "\n";
+         << "  LLM:     " << (config::llmApiKey().empty() ? "no ANTHROPIC_API_KEY set, using canned lines" : "enabled") << "\n";
 #ifdef WAGER_NO_BRIDGES
     cout << "  BRIDGES: compiled out (WAGER_NO_BRIDGES)\n";
 #else

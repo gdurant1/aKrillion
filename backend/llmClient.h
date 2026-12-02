@@ -1,10 +1,3 @@
-// llm_client.h — the HOUSE character (header-only).
-// Builds prompts, calls the LLM asynchronously, and hands back one line of
-// dialogue per trigger. Every function is defined inside the class or marked
-// `inline`, so this header can be included from more than one .cpp file.
-//
-// Build note: CPPHTTPLIB_OPENSSL_SUPPORT must be defined for EVERY file
-// (set it once in CMakeLists.txt), or files will disagree on httplib's layout.
 #pragma once
 #include <chrono>
 #include <cstdio>
@@ -20,12 +13,9 @@
 #include <vector>
 
 #include "config.h"
-#include "third_party/httplib.h"
-#include "third_party/json.hpp"
+#include "httplib.h"
+#include "json.hpp"
 
-// ---------------------------------------------------------------------------
-// Personality: the only part that changes if the group picks another character
-// ---------------------------------------------------------------------------
 inline constexpr const char* LLM_SYSTEM_PROMPT = R"(You are HOUSE, the deadpan AI that runs a platformer gambling game.
 Your goal is to persuade the player to keep playing and keep wagering.
 Personality: dry, robotic, quietly funny; you speak like a system readout
@@ -43,25 +33,22 @@ Rules:
 
 enum class LlmEvent { BeforeWager, AfterDeath, Checkpoint, PlayerAhead, TryingToExit };
 
-// Filled in by main.cpp from game_state + probability. Plain numbers only:
-// the LLM never sees the rolled squares.
 struct LlmContext {
     LlmEvent event;
     long   balanceCents    = 0;
     long   startCents      = 10000;
     long   lastWagerCents  = 0;
-    double lastOdds        = 0.0;   // survival probability of last stretch
+    double lastOdds        = 0.0;
     bool   lastWon         = false;
     long   lastProfitCents = 0;
-    double nextOdds        = 0.0;   // survival probability of next stretch
+    double nextOdds        = 0.0;
     int    deaths          = 0;
     int    checkpoints     = 0;
 };
 
 class LlmClient {
 public:
-    // Non-blocking. Starts a background request for this session if the
-    // per-session limits allow it; otherwise queues a canned line.
+    // starts a background llm request, or queues a canned line
     void requestLine(const std::string& sessionId, const LlmContext& ctx) {
         std::lock_guard<std::mutex> lk(mu_);
         Session& s = sessions_[sessionId];
@@ -73,8 +60,8 @@ public:
         bool outOfCalls = s.callsUsed >= config::LLM_MAX_CALLS_PER_GAME;
         bool noKey      = config::llmApiKey().empty();
 
-        if (busy) return;                          // one call in flight per player
-        if (tooSoon || outOfCalls || noKey) {      // skip the API, still say something
+        if (busy) return;
+        if (tooSoon || outOfCalls || noKey) {
             s.ready = fallback(ctx.event);
             return;
         }
@@ -86,15 +73,10 @@ public:
         s.callsUsed++;
         s.ready.clear();
 
-        // Detached thread + shared_ptr: if we give up on a slow call, the
-        // thread finishes on its own and nothing blocks the game.
         std::thread(callApi, s.pending, s.history, s.pendingUserMsg).detach();
     }
 
-    // Called by the /dialogue route.
-    //   - LLM reply if it has arrived
-    //   - a canned fallback if the call failed or timed out
-    //   - "" if still waiting (browser polls again shortly)
+    // returns the llm line, a canned line, or "" while waiting
     std::string pollLine(const std::string& sessionId) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = sessions_.find(sessionId);
@@ -112,7 +94,7 @@ public:
             }
             bool timedOut = Clock::now() - s.started >
                             std::chrono::seconds(config::LLM_TIMEOUT_SECONDS + 1);
-            if (!done && !timedOut) return "";     // still thinking
+            if (!done && !timedOut) return "";
 
             if (done && ok) {
                 s.history.emplace_back(s.pendingUserMsg, text);
@@ -129,13 +111,13 @@ public:
         return line;
     }
 
-    // Forget a session (call from /exit or game over).
+    // forgets a session
     void endSession(const std::string& sessionId) {
         std::lock_guard<std::mutex> lk(mu_);
         sessions_.erase(sessionId);
     }
 
-    // Prompt building: structured facts, not prose.
+    // builds the prompt from the game facts
     static std::string buildUserMessage(const LlmContext& c) {
         std::string m;
         m += "Event: " + std::string(eventName(c.event)) + "\n";
@@ -153,9 +135,8 @@ public:
         return m;
     }
 
-    // Canned lines (used on failure, timeout, rate limit, or no key).
+    // returns a random canned line for the event
     static std::string fallback(LlmEvent e) {
-        // Static locals in an inline function are shared across all files.
         static const std::unordered_map<int, std::vector<std::string>> lines = {
             {(int)LlmEvent::BeforeWager,
              {"Wager input requested. The floor is waiting.",
@@ -188,9 +169,8 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     using json  = nlohmann::json;
-    using History = std::deque<std::pair<std::string, std::string>>;  // (user, reply)
+    using History = std::deque<std::pair<std::string, std::string>>;
 
-    // Shared between the request thread and pollLine.
     struct PendingCall {
         std::mutex mu;
         bool done = false;
@@ -205,17 +185,17 @@ private:
         LlmEvent pendingEvent = LlmEvent::Checkpoint;
         Clock::time_point started{};
         Clock::time_point lastCall{};
-        std::string ready;   // a line waiting to be delivered
+        std::string ready;
         int callsUsed = 0;
     };
 
-    // Blocking HTTPS call; runs on a background thread.
+    // calls the llm api on a background thread
     static void callApi(std::shared_ptr<PendingCall> out, History history, std::string userMsg) {
         bool ok = false;
         std::string text;
         try {
             json messages = json::array();
-            for (auto& [u, a] : history) {            // previous turns, in order
+            for (auto& [u, a] : history) {
                 messages.push_back({{"role", "user"}, {"content", u}});
                 messages.push_back({{"role", "assistant"}, {"content", a}});
             }
@@ -239,14 +219,13 @@ private:
             auto res = cli.Post(config::LLM_PATH, headers, body.dump(), "application/json");
             if (res && res->status == 200) {
                 json reply = json::parse(res->body);
-                // Response shape: {"content":[{"type":"text","text":"..."}], ...}
                 for (auto& block : reply.at("content"))
                     if (block.value("type", "") == "text") text += block.value("text", "");
                 text = sanitize(text);
                 ok = !text.empty();
             }
         } catch (...) {
-            ok = false;   // bad JSON, network error, etc. -> fallback
+            ok = false;
         }
         std::lock_guard<std::mutex> lk(out->mu);
         out->ok = ok;
@@ -254,7 +233,7 @@ private:
         out->done = true;
     }
 
-    // Trim, strip quotes/newlines, and cap length before it goes to the browser.
+    // trims and shortens the reply
     static std::string sanitize(std::string s) {
         for (char& ch : s)
             if (ch == '\n' || ch == '\r') ch = ' ';
