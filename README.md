@@ -64,7 +64,7 @@ profit = payout - wager
 - **BRIDGES:** visualizes the data structures and algorithm results behind the recursion and DP, once the game ends.
 
 ### Data Flow
-1. `game.js` sends user input and game state to the C++ server using `fetch` calls.
+1. `Frontend/game.js` sends user input and game state to the C++ server through `api.js`, which holds all the `fetch` calls.
 2. `main.cpp` passes the state to `probability.cpp` and gets the survival odds back, which are shown before the wager. `probability.cpp` and `game_state` also keep the DP table, recursion results, and a history of survival probability and money in memory for the whole game.
 3. After the wager, the server rolls all 10 squares of the stretch and stores them. Only one square at a time is sent to the browser, so players cannot read the pits ahead of time.
 4. `main.cpp` updates money, position, and checkpoint through `game_state.cpp`.
@@ -82,7 +82,8 @@ wager-platformer/
 ├── frontend/
 │   ├── index.html        # page structure, canvas, speech bubble
 │   ├── style.css         # layout and styling
-│   └── game.js           # fetch calls to the server, game loop, movement, drawing, keyboard input
+│   ├── game.js           # game loop, movement, drawing, keyboard input
+│   └── api.js            # all fetch calls to the C++ server
 └── backend/
     ├── CMakeLists.txt    # build file (or Makefile)
     ├── main.cpp          # HTTP server and routes
@@ -178,11 +179,11 @@ The work is split among three team members: two parts for the backend and a thir
 - Depends on the undecided LLM choice and character personality.
 
 ### Part 3: Frontend
-**Files:** `index.html`, `style.css`, `game.js`
+**Files:** `Frontend/index.html`, `Frontend/style.css`, `Frontend/game.js`, `api.js`
 
 - Draw the game and handle the game loop, character movement, and keyboard input.
 - Show the speech bubble for the LLM character, and take the player's wager and initials.
-- Talk to the C++ server with `fetch` calls in `game.js`.
+- Talk to the C++ server through `api.js`, which holds all the `fetch` calls. `Frontend/game.js` only calls its functions.
 - Completed by the third team member.
 
 ### Not Yet Assigned
