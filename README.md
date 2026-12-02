@@ -67,7 +67,7 @@ profit = payout - wager
 1. `Frontend/game.js` sends user input and game state to the C++ server through `api.js`, which holds all the `fetch` calls.
 2. `main.cpp` passes the state to `probability.cpp` and gets the survival odds back, which are shown before the wager. `probability.cpp` and `game_state` also keep the DP table, recursion results, and a history of survival probability and money in memory for the whole game.
 3. After the wager, the server rolls all 10 squares of the stretch and stores them. Only one square at a time is sent to the browser, so players cannot read the pits ahead of time.
-4. `main.cpp` updates money, position, and checkpoint through `game_state.cpp`.
+4. `main.cpp` updates money, position, and checkpoint through `game_state.h`.
 5. On key moments, `main.cpp` passes the state and probabilities to `llm_client.h`.
 6. The server returns the result and dialogue to the browser, which displays them.
 7. When the player exits or the game is over, `main.cpp` passes the saved data to `bridges_view.h` for visualization, and saves the score.
@@ -83,15 +83,17 @@ wager-platformer/
 │   ├── index.html        # page structure, canvas, speech bubble
 │   ├── style.css         # layout and styling
 │   ├── game.js           # game loop, movement, drawing, keyboard input
-│   └── api.js            # all fetch calls to the C++ server
+│   ├── api.js            # all fetch calls to the C++ server
+│   └── audio/
+│       ├── music.mp3     # background music, loops during the game
+│       └── death.mp3     # plays when the player dies
 └── backend/
     ├── CMakeLists.txt    # build file (or Makefile)
     ├── main.cpp          # HTTP server and routes
     ├── probability.h     # probability calculator interface
     ├── probability.cpp   # recursion + dynamic programming
     ├── bridges_view.h    # BRIDGES visualization (header-only, inline functions)
-    ├── game_state.h      # money, wager, position, checkpoint
-    ├── game_state.cpp    # state updates, payout, game-over check
+    ├── game_state.h      # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
     ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
     └── config.h          # API key loading, model name, port, house edge
 ```
@@ -164,7 +166,7 @@ BRIDGES needs an account, an API key, and an internet connection from the machin
 The work is split among three team members: two parts for the backend and a third for the frontend.
 
 ### Part 1: Probability and Game State
-**Files:** `probability.h`, `probability.cpp`, `game_state.h`, `game_state.cpp`
+**Files:** `probability.h`, `probability.cpp`, `game_state.h` (header-only)
 
 - Calculate the probability of a floor, block, or pit, and the survival probability of a 10-square stretch, using recursion and dynamic programming.
 - Track the game state: money, wager, position, checkpoint, payout, and the game-over check.
@@ -179,18 +181,21 @@ The work is split among three team members: two parts for the backend and a thir
 - Depends on the undecided LLM choice and character personality.
 
 ### Part 3: Frontend
-**Files:** `Frontend/index.html`, `Frontend/style.css`, `Frontend/game.js`, `api.js`
+**Files:** `Frontend/index.html`, `Frontend/style.css`, `Frontend/game.js`, `api.js`, `Frontend/audio/` (`music.mp3`, `death.mp3`)
 
 - Draw the game and handle the game loop, character movement, and keyboard input.
 - Show the speech bubble for the LLM character, and take the player's wager and initials.
 - Talk to the C++ server through `api.js`, which holds all the `fetch` calls. `Frontend/game.js` only calls its functions.
+- Play the background music (`audio/music.mp3`) in a loop during the game, and the death sound (`audio/death.mp3`) when `/step` returns `result: "died"`.
+- Start the music after the player clicks Start, because browsers block audio until the player interacts with the page. Add a mute button.
+- Use music that the team made or that is royalty-free with a license that allows it. Keep the files small so the repository stays light. The C++ server serves the `audio/` folder with the rest of the frontend.
 - Completed by the third team member.
 
 ### Not Yet Assigned
 
 **`main.cpp`**
 - Starts the HTTP server and defines the routes: `/start`, `/wager`, `/step`, `/dialogue`, `/exit`, and `/scores`.
-- Connects the parts: passes the state to `probability.cpp`, updates money and position through `game_state.cpp`, calls `llm_client.h` on key moments, saves scores, and calls `bridges_view.h` when the player exits or the game is over.
+- Connects the parts: passes the state to `probability.cpp`, updates money and position through `game_state.h`, calls `llm_client.h` on key moments, saves scores, and calls `bridges_view.h` when the player exits or the game is over.
 - It touches all three parts of the team split, so whoever owns it needs to coordinate closely with the other two backend members and the frontend member.
 
 **`config.h`**
