@@ -565,6 +565,7 @@ button:focus-visible {
 
 #wager-button,
 #continue-button,
+#no-button,
 #start-button {
     background: var(--green);
 }
@@ -573,7 +574,8 @@ button:focus-visible {
     background: var(--orange);
 }
 
-#exit-button {
+#exit-button,
+#yes-button {
     background: var(--red);
 }
 

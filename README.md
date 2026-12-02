@@ -218,7 +218,7 @@ The game will run on a GitHub Codespace or on a local server.
 2. Set the secrets (GitHub **Settings**, **Codespaces**, **Secrets**, then restart the Codespace), or run `export` in the terminal for one session:
    - `ANTHROPIC_API_KEY`: the LLM key. Without it the character uses canned lines.
    - `BRIDGES_USER_ID` and `BRIDGES_API_KEY`: the BRIDGES login. Without them the visualizations are skipped.
-3. Install the build tools and libraries: `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`. Get the BRIDGES C++ library (BridgesUNCC `bridges-cxx` on GitHub) and put it in `~/bridges-cxx`, or note where it is.
+3. Install the build tools and libraries. Run `sudo apt-get update` first, or the install can fail with "Unable to locate package cmake": `sudo apt-get update`, then `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`. Get the BRIDGES C++ library (BridgesUNCC `bridges-cxx` on GitHub) and put it in `~/bridges-cxx`, or note where it is.
 4. Build from the `backend/` folder:
    ```
    cmake -S . -B build
@@ -232,7 +232,7 @@ To stop the server, press Ctrl+C. Run the two build commands again after any cod
 
 ### How to Run on Any Local Computer
 The server runs the same way outside a Codespace. Install a C++17 compiler, CMake, and OpenSSL, then build and run it as above and open `http://localhost:8080/`.
-- **Ubuntu or Debian:** `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`
+- **Ubuntu or Debian:** `sudo apt-get update`, then `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`
 - **macOS:** `brew install cmake openssl curl`, and add `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)` to the first CMake command.
 - **Windows:** the easiest way is WSL (Ubuntu), then follow the Ubuntu steps.
 - **Settings (environment variables):** `PORT` changes the port, and `FRONTEND_DIR` points at a different frontend folder. The server accepts connections from other computers on the network.

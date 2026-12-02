@@ -48,7 +48,6 @@ let inputLocked = true;
 let inAir = false;
 let airTimer = null;
 let airRequests = Promise.resolve(null);
-let exitAsked = false;
 let busy = false;
 let nextResolver = null;
 let tweens = [];
@@ -82,6 +81,7 @@ const showDialog = (speaker, text, form, tail) => {
     elements.initialsForm.hidden = form !== "initials";
     elements.wagerForm.hidden = form !== "wager";
     elements.choiceForm.hidden = form !== "choice";
+    elements.confirmForm.hidden = form !== "confirm";
     elements.dialogNext.hidden = form !== "next";
 
     elements.dialog.classList.remove("from-llm");
@@ -606,25 +606,27 @@ const onContinueClicked = () => {
     promptWager();
 };
 
-// first click lets the house object; second click exits
 const onExitClicked = async () => {
     if (busy) {
         return;
     }
     busy = true;
+    try {
+        await api.askToExit();
+    } catch (error) {
+    }
+    const line = await getLlmLine("exit");
+    busy = false;
+    inputLocked = true;
+    showDialog("HOUSE", line, "confirm", "llm");
+    elements.noButton.focus();
+};
 
-    if (!exitAsked) {
-        exitAsked = true;
-        try {
-            await api.askToExit();
-        } catch (error) {
-        }
-        const line = await getLlmLine("exit");
-        busy = false;
-        promptCheckpointChoice(line);
+const onExitYesClicked = async () => {
+    if (busy) {
         return;
     }
-
+    busy = true;
     let result = null;
     try {
         result = await api.exitGame();
@@ -635,6 +637,13 @@ const onExitClicked = async () => {
     }
     busy = false;
     showResults("You cashed out", result.score, result.scores, result.bridges);
+};
+
+const onExitNoClicked = () => {
+    if (busy) {
+        return;
+    }
+    promptWager();
 };
 
 // sends up or land to the server in order
@@ -724,7 +733,6 @@ const handleCheckpoint = async (result) => {
     setMoneyText(moneyBefore);
     await playCheckpoint(result.reward, moneyBefore);
 
-    exitAsked = false;
     const line = await getLlmLine("checkpoint");
     promptCheckpointChoice(line);
 };
@@ -738,7 +746,6 @@ const handleDeath = async (result) => {
     hideDialog();
     await respawnAtCheckpoint();
 
-    exitAsked = false;
     promptCheckpointChoice("Balance: " + formatMoney(state.money) + ". Continue to wager again, or Exit to keep it as your score.");
 };
 
@@ -797,6 +804,9 @@ const cacheElements = () => {
         choiceForm: document.getElementById("choice-form"),
         continueButton: document.getElementById("continue-button"),
         exitButton: document.getElementById("exit-button"),
+        confirmForm: document.getElementById("confirm-form"),
+        yesButton: document.getElementById("yes-button"),
+        noButton: document.getElementById("no-button"),
         dialogNext: document.getElementById("dialog-next"),
         results: document.getElementById("results"),
         resultsTitle: document.getElementById("results-title"),
@@ -832,6 +842,8 @@ const bindEvents = () => {
 
     elements.continueButton.addEventListener("click", onContinueClicked);
     elements.exitButton.addEventListener("click", onExitClicked);
+    elements.yesButton.addEventListener("click", onExitYesClicked);
+    elements.noButton.addEventListener("click", onExitNoClicked);
 
     elements.dialogNext.addEventListener("click", () => {
         if (nextResolver !== null) {
