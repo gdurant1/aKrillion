@@ -212,3 +212,27 @@ The work is split by area. Durant owns the game, Bruce owns the LLM, and Adam ow
 
 ### Where It Runs
 The game will run on a GitHub Codespace or on a local server.
+
+### How to Start the Game in a Codespace
+1. Open the repository in a Codespace (green **Code** button, then **Codespaces**, then **Create codespace**).
+2. Set the secrets (GitHub **Settings**, **Codespaces**, **Secrets**, then restart the Codespace), or run `export` in the terminal for one session:
+   - `ANTHROPIC_API_KEY`: the LLM key. Without it the character uses canned lines.
+   - `BRIDGES_USER_ID` and `BRIDGES_API_KEY`: the BRIDGES login. Without them the visualizations are skipped.
+3. Install the build tools and libraries: `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`. Get the BRIDGES C++ library (BridgesUNCC `bridges-cxx` on GitHub) and put it in `~/bridges-cxx`, or note where it is.
+4. Build from the `backend/` folder:
+   ```
+   cmake -S . -B build
+   cmake --build build
+   ```
+   If BRIDGES is somewhere else, add `-DBRIDGES_DIR=/path/to/bridges-cxx` to the first command. To skip BRIDGES while testing, add `-DWAGER_WITH_BRIDGES=OFF`.
+5. Run `./wager_server`. It prints the address to open. It finds the `frontend/` folder by itself (from any folder it is started in), serves the game and the routes on port 8080, and checks that nothing else is using the port.
+6. Open the **Ports** tab, find port 8080, and click the globe icon (or use the printed link). The game opens in a new browser tab. Click Start to begin (this also starts the music).
+
+To stop the server, press Ctrl+C. Run the two build commands again after any code change.
+
+### How to Run on Any Local Computer
+The server runs the same way outside a Codespace. Install a C++17 compiler, CMake, and OpenSSL, then build and run it as above and open `http://localhost:8080/`.
+- **Ubuntu or Debian:** `sudo apt-get install -y build-essential cmake libssl-dev libcurl4-openssl-dev`
+- **macOS:** `brew install cmake openssl curl`, and add `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)` to the first CMake command.
+- **Windows:** the easiest way is WSL (Ubuntu), then follow the Ubuntu steps.
+- **Settings (environment variables):** `PORT` changes the port, and `FRONTEND_DIR` points at a different frontend folder. The server accepts connections from other computers on the network.
