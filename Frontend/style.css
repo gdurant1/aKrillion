@@ -235,16 +235,30 @@ body {
     animation: pop-in 0.15s ease-out;
 }
 
-/* Checkpoint: a flag pole standing on the floor */
-.square.checkpoint::before {
+/* Checkpoint: two poles with a banner between them, standing on the floor */
+.square.checkpoint {
+    height: 84px;
+    background:
+            linear-gradient(var(--green), var(--green)) 4px 6px / 40px 26px no-repeat,
+            linear-gradient(var(--yellow), var(--yellow)) 4px 29px / 40px 3px no-repeat;
+}
+
+.square.checkpoint::before,
+.square.checkpoint::after {
     content: "";
     position: absolute;
-    left: 22px;
     bottom: 0;
     width: 4px;
     height: 84px;
     background: var(--fg);
-    box-shadow: 14px 6px 0 6px var(--green);
+}
+
+.square.checkpoint::before {
+    left: 0;
+}
+
+.square.checkpoint::after {
+    right: 0;
 }
 
 /* Crater: left on the floor where a mine exploded (the only way a mine is ever shown) */
@@ -621,13 +635,6 @@ button:focus-visible {
 
 #dialog-next {
     background: var(--cyan);
-}
-
-#mute-button {
-    padding: 2px 8px;
-    font-size: 0.7rem;
-    background: var(--purple);
-    border-bottom-width: 2px;
 }
 
 /* ---------- Results (exit or game over) ---------- */
