@@ -1,0 +1,5 @@
+build/
+cmake-build-*/
+wager_server
+scores.txt
+.idea/
