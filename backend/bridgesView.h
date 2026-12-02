@@ -248,7 +248,7 @@ inline std::string showProgramMap(const Credentials& cred, int assignment, const
         const std::string text = a.atGameEnd ? std::string("[game end] ") + a.label : std::string(a.label);
         auto* link = graph.getLinkVisualizer(a.from, a.to);
         link->setLabel(text);
-        link->setColor(a.atGameEnd ? "red" : "gray");
+        link->setColor(a.atGameEnd ? "red" : "grey");
         link->setThickness(a.atGameEnd ? 3.0 : 1.5);
     }
 
@@ -258,6 +258,8 @@ inline std::string showProgramMap(const Credentials& cred, int assignment, const
                            "(orange), game logic (green), LLM (purple), files and outside services "
                            "(gold). Arrows are the messages they pass. Red arrows only happen when "
                            "the game ends.");
+    bridges.setElementLabelFlag(true);
+    bridges.setLinkLabelFlag(true);
     bridges.setDataStructure(graph);
     bridges.visualize();
     return bridges.getVisualizeURL();
