@@ -81,7 +81,8 @@ const api = (function () {
         return {
             dpTable: raw.dpTable || "",
             recursionTree: raw.recursionTree || "",
-            lineChart: raw.lineChart || ""
+            lineChart: raw.lineChart || "",
+            programMap: raw.programMap || ""
         };
     }
 

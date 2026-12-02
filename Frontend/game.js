@@ -177,7 +177,8 @@ const showResults = (title, score, scores, links) => {
     const pairs = [
         [elements.bridgesDp, links ? links.dpTable : ""],
         [elements.bridgesTree, links ? links.recursionTree : ""],
-        [elements.bridgesChart, links ? links.lineChart : ""]
+        [elements.bridgesChart, links ? links.lineChart : ""],
+        [elements.bridgesMap, links ? links.programMap : ""]
     ];
     for (const pair of pairs) {
         const link = pair[0];
@@ -805,6 +806,7 @@ const cacheElements = () => {
         bridgesDp: document.getElementById("bridges-dp"),
         bridgesTree: document.getElementById("bridges-tree"),
         bridgesChart: document.getElementById("bridges-chart"),
+        bridgesMap: document.getElementById("bridges-map"),
         restartButton: document.getElementById("restart-button")
     };
 };

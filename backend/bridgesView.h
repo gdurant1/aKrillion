@@ -13,6 +13,7 @@
 #include "Array2D.h"
 #include "BinTreeElement.h"
 #include "LineChart.h"
+#include "GraphAdjList.h"
 
 namespace bridges_view {
 
@@ -34,6 +35,7 @@ struct Links {
     std::string dpTable;
     std::string recursionTree;
     std::string lineChart;
+    std::string programMap;
     std::string error;
 };
 
@@ -181,6 +183,86 @@ inline std::string showLineChart(const Credentials& cred, int assignment, const 
     return bridges.getVisualizeURL();
 }
 
+// uploads the program map and returns its link
+inline std::string showProgramMap(const Credentials& cred, int assignment, const GameData&) {
+    using Graph = bridges::datastructure::GraphAdjList<std::string, std::string>;
+
+    struct Part {
+        const char* key;
+        const char* label;
+        const char* color;
+        double x;
+        double y;
+    };
+    static const Part parts[] = {
+        {"game",   "game.js: draws, keys, sounds",       "steelblue", -300,  200},
+        {"api",    "api.js: fetch calls",                "steelblue", -300,    0},
+        {"main",   "main.cpp: routes, sessions",         "orange",    -100,    0},
+        {"state",  "gameState.h: money, rules, mines",   "green",      100,  200},
+        {"prob",   "probability.h: odds, DP, recursion", "green",      300,  200},
+        {"llm",    "llmClient.h: HOUSE character",       "purple",     100, -200},
+        {"llmapi", "LLM API (Anthropic)",                "purple",     300, -200},
+        {"scores", "scores.txt: high scores",            "gold",       300,    0},
+        {"bview",  "bridgesView.h: visualizations",      "tomato",    -100, -200},
+        {"bserver","BRIDGES server",                     "gold",      -300, -200},
+    };
+    struct Arrow {
+        const char* from;
+        const char* to;
+        const char* label;
+        bool atGameEnd;
+    };
+    static const Arrow arrows[] = {
+        {"game",   "api",     "player input: initials, wager, Up/Forward, exit", false},
+        {"api",    "game",    "result to animate: move, exploded, outcome",      false},
+        {"api",    "main",    "HTTP JSON: /start /wager /step /dialogue /exit",  false},
+        {"main",   "api",     "JSON reply: state, reward, LLM line",             false},
+        {"main",   "state",   "wager, step action",                              false},
+        {"state",  "main",    "new state, step result (mines stay hidden)",      false},
+        {"state",  "prob",    "level: ask for odds, roll the 10 squares",        false},
+        {"prob",   "state",   "odds, hidden squares",                            false},
+        {"main",   "llm",     "event + numbers (balance, odds, last result)",    false},
+        {"llm",    "main",    "one line of dialogue",                            false},
+        {"llm",    "llmapi",  "prompt over HTTPS",                               false},
+        {"llmapi", "llm",     "reply text",                                      false},
+        {"state",  "scores",  "save score (exit only)",                          true},
+        {"main",   "bview",   "history, DP table, recursion tree",               true},
+        {"bview",  "bserver", "uploads 4 visualizations",                        true},
+        {"bserver","bview",   "visualization links",                             true},
+    };
+
+    Graph graph;
+    for (const Part& p : parts) {
+        graph.addVertex(p.key, p.label);
+    }
+    for (const Arrow& a : arrows) {
+        graph.addEdge(a.from, a.to, a.label);
+    }
+    for (const Part& p : parts) {
+        graph.getVertex(p.key)->setLabel(p.label);
+        graph.getVisualizer(p.key)->setColor(p.color);
+        graph.getVisualizer(p.key)->setSize(30.0);
+        graph.getVisualizer(p.key)->setLocation(p.x, p.y);
+    }
+    for (const Arrow& a : arrows) {
+        const std::string text = a.atGameEnd ? std::string("[game end] ") + a.label : std::string(a.label);
+        auto* link = graph.getLinkVisualizer(a.from, a.to);
+        link->setLabel(text);
+        link->setColor(a.atGameEnd ? "red" : "gray");
+        link->setThickness(a.atGameEnd ? 3.0 : 1.5);
+    }
+
+    bridges::Bridges bridges(assignment, cred.userId, cred.apiKey);
+    bridges.setTitle("Program map");
+    bridges.setDescription("How the program works. Boxes are the parts: browser (blue), server "
+                           "(orange), game logic (green), LLM (purple), files and outside services "
+                           "(gold). Arrows are the messages they pass. Red arrows only happen when "
+                           "the game ends.");
+    bridges.setDataStructure(graph);
+    bridges.visualize();
+    return bridges.getVisualizeURL();
+}
+
 // runs all three uploads and collects any errors
 inline Links visualizeGame(const GameData& data) {
     Links links;
@@ -205,6 +287,7 @@ inline Links visualizeGame(const GameData& data) {
     attempt("DP table", links.dpTable, showDpTable, cred, cred.firstAssignment, data);
     attempt("Recursion tree", links.recursionTree, showRecursionTree, cred, cred.firstAssignment + 1, data);
     attempt("Line chart", links.lineChart, showLineChart, cred, cred.firstAssignment + 2, data);
+    attempt("Program map", links.programMap, showProgramMap, cred, cred.firstAssignment + 3, data);
 
     return links;
 }
