@@ -53,10 +53,10 @@
 #include <vector>
 
 #include "config.h"
-#include "third_party/httplib.h"
-#include "third_party/json.hpp"
+#include "httplib.h"
+#include "json.hpp"
 
-#include "llm_client.h"
+#include "llmClient.h"
 #include "gameState.h"   // also includes probability.h
 
 // BRIDGES is large, so it is included here and only here. The teammate's file
@@ -65,7 +65,7 @@
 #  if __has_include("bridgesView.h")
 #    include "bridgesView.h"
 #  else
-#    include "bridges_view.h"
+#    include "bridgesView.h"
 #  endif
 #endif
 
@@ -276,9 +276,7 @@ LlmContext makeContext(LlmEvent event, const gameState& g) {
     return ctx;
 }
 
-// ---------------------------------------------------------------------------
 // Routes
-// ---------------------------------------------------------------------------
 
 // POST /start   { initials }  ->  { sessionId, state }
 void routeStart(const httplib::Request& req, httplib::Response& res) {
@@ -441,9 +439,7 @@ void routeScores(const httplib::Request&, httplib::Response& res) {
     sendJson(res, 200, {{"scores", scoresToJson(topScores(wager::TOP_SCORES_SHOWN))}});
 }
 
-// ---------------------------------------------------------------------------
 // Startup
-// ---------------------------------------------------------------------------
 
 // The folder that holds index.html: FRONTEND_DIR, or the first of the usual
 // places that has one. Never falls back to the repository root, so the C++

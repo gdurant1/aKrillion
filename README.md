@@ -101,7 +101,8 @@ aKrillion/
     ├── gameState.h       # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
     ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
     ├── config.h          # API key loading, model name, port, house edge
-    └── third_party/      # httplib.h and json.hpp
+    ├── httplib.
+    └── json.hpp
 ```
 
 ### Planned Routes
