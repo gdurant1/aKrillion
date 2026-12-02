@@ -94,7 +94,7 @@ wager-platformer/
     ├── probability.cpp   # recursion + dynamic programming
     ├── bridges_view.h    # BRIDGES visualization (header-only, inline functions)
     ├── game_state.h      # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
-    ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
+    ├── llmClient.h      # prompt building and LLM API call (header-only, inline functions)
     └── config.h          # API key loading, model name, port, house edge
 ```
 
@@ -174,7 +174,7 @@ The work is split among three team members: two parts for the backend and a thir
 - Provides the game state and the computed probabilities that Part 2 uses for dialogue.
 
 ### Part 2: LLM Client
-**Files:** `llm_client.h`
+**Files:** `llmClient.h`
 
 - Build the prompt from the game state and probabilities, call the LLM API, and return the character's dialogue text.
 - Call the LLM asynchronously, keep canned fallback lines, keep a short conversation history, and limit calls per player (see LLM Triggers above).

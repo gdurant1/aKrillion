@@ -20,8 +20,8 @@
 #include <vector>
 
 #include "config.h"
-#include "third_party/httplib.h"
-#include "third_party/json.hpp"
+#include "httplib.h"
+#include "json.hpp"
 
 // ---------------------------------------------------------------------------
 // Personality: the only part that changes if the group picks another character

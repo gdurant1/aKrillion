@@ -69,10 +69,10 @@
 #include <vector>
 
 #include "config.h"
-#include "third_party/httplib.h"
-#include "third_party/json.hpp"
+#include "httplib.h"
+#include "json.hpp"
 
-#include "llm_client.h"
+#include "llmClient.h"
 #include "probability.h"
 #include "game_state.h"
 
