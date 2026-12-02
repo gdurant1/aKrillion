@@ -623,6 +623,13 @@ button:focus-visible {
     background: var(--cyan);
 }
 
+#mute-button {
+    padding: 2px 8px;
+    font-size: 0.7rem;
+    background: var(--purple);
+    border-bottom-width: 2px;
+}
+
 /* ---------- Results (exit or game over) ---------- */
 
 #results {

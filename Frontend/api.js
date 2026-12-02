@@ -114,15 +114,16 @@ const api = (function () {
         return result;
     }
 
-    // Place a wager in cents. Returns { state }.
-    async function placeWager(wagerCents) {
+    // Place a wager in whole dollars. Returns { state }.
+    async function placeWager(wager) {
         return post("/wager", {
             sessionId: requireSession(),
-            wagerCents: wagerCents
+            wager: wager
         });
     }
 
-    // Move. action is "forward" or "up". See the contract above for the reply.
+    // Move. action is "forward" or "up".
+    // Returns { move, exploded, outcome, reward, state, bridges }.
     // When the game is over the session ends on this side too.
     async function takeStep(action) {
         const result = await post("/step", {
@@ -163,7 +164,7 @@ const api = (function () {
         return post("/exit", { sessionId: requireSession(), confirmed: false });
     }
 
-    // Exit at a checkpoint. Returns { exited, scoreCents, scores, bridges } and
+    // Exit at a checkpoint. Returns { exited, score, scores, bridges } and
     // ends the session on this side.
     async function exitGame() {
         const result = await post("/exit", { sessionId: requireSession() });

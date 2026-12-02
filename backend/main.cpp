@@ -25,43 +25,24 @@
 //   WAGER_SEED    fixed random seed, for repeatable testing only
 // ----------------------------------------------------------------------------
 //
-// PART 1 INTERFACE USED BY THIS FILE
-// main.cpp only touches game rules through the names below. If the real
-// probability.h / game_state.h differ, change them here, in one place.
+// MONEY is whole dollars everywhere. llm_client.h and bridgesView.h still
+// count in cents, so this file multiplies by 100 when it hands money to them.
 //
-//   probability.h  (namespace probability)
-//     enum class Square { Floor, Block, Pit }
-//     double stretchSurvival(int startPosition)         survival odds, 0..1, already >= the minimum
-//     std::vector<Square> rollStretch(int startPosition, std::mt19937& rng)   the 10 hidden squares
-//     std::vector<std::vector<double>> dpTable()        cached DP values, for BRIDGES
-//     std::vector<TreeNode> recursionTree(int startPosition)   {label, left, right}, for BRIDGES
-//
-//   game_state.h
-//     struct GameState: balanceCents, wagerCents, position, stretchStart, stretchOdds,
-//        walking, gameOver, deaths, checkpointsReached, lastWagerCents, lastOdds,
-//        lastWon, lastProfitCents, stretchNumber, survivalHistory, moneyHistory
-//     enum class Action { Forward, Up };   enum class StepResult { Moved, Blocked, Jumped, Died };
-//     struct StepOutcome { StepResult result; long rewardCents; bool reachedCheckpoint; int squareIndex; }
-//     const char* checkWager(const GameState&, long long cents)    nullptr = allowed, else the reason
-//     void placeWager(GameState&, long cents, double odds, std::vector<Square> squares)
-//     StepOutcome step(GameState&, Action)
-//     long payoutCents(long wagerCents, double odds)
-//     bool atCheckpoint(const GameState&)
-//     constants START_CENTS, CHECKPOINT_EVERY
+// REPLIES (names from blueprint.md)
+//   state   { initials, money, wager, level, position, checkpointPosition, phase, odds }
+//   /step   { move: "walk"|"hop"|"jump", exploded, outcome: "continue"|"checkpoint"|"died"|"gameover",
+//             reward, state, bridges }
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <random>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -73,8 +54,7 @@
 #include "third_party/json.hpp"
 
 #include "llm_client.h"
-#include "probability.h"
-#include "game_state.h"
+#include "gameState.h"   // also includes probability.h
 
 // BRIDGES is large, so it is included here and only here. The teammate's file
 // is named bridgesView.h while the README says bridges_view.h; accept either.
@@ -86,43 +66,26 @@
 #  endif
 #endif
 
+using namespace std;
+
 namespace {
 
 using json = nlohmann::json;
-using Clock = std::chrono::steady_clock;
-namespace fs = std::filesystem;
+using steadyClock = chrono::steady_clock;
+namespace fs = filesystem;
 
-constexpr std::size_t MAX_SESSIONS = 500;
-constexpr auto SESSION_IDLE_LIMIT = std::chrono::hours(2);
-constexpr int BRIDGES_WAIT_SECONDS = 10;     // how long a response waits for the BRIDGES upload
-constexpr std::size_t TOP_SCORES = 10;
-constexpr std::size_t MAX_BODY_BYTES = 4096;
+constexpr size_t maxSessions = 500;
+constexpr auto sessionIdleLimit = chrono::hours(2);
+constexpr int bridgesWaitSeconds = 10;     // how long a response waits for the BRIDGES upload
+constexpr size_t maxBodyBytes = 4096;
 
-LlmClient g_llm;
-
-
-// Random numbers (one generator for the whole server, guarded by a mutex)
-
-
-std::mutex g_rngMutex;
-
-std::mt19937& rng() {
-    static std::mt19937 generator = [] {
-        const char* seed = std::getenv("WAGER_SEED");
-        if (seed != nullptr && *seed != '\0') {
-            return std::mt19937(static_cast<unsigned>(std::strtoul(seed, nullptr, 10)));
-        }
-        std::random_device device;
-        return std::mt19937(device());
-    }();
-    return generator;
-}
+LlmClient llm;
 
 // 32 hex characters from the operating system's random source.
-std::string newSessionId() {
-    std::random_device device;
+string newSessionId() {
+    random_device device;
     char text[40];
-    std::snprintf(text, sizeof text, "%08x%08x%08x%08x", device(), device(), device(), device());
+    snprintf(text, sizeof text, "%08x%08x%08x%08x", device(), device(), device(), device());
     return text;
 }
 
@@ -130,46 +93,44 @@ std::string newSessionId() {
 // Sessions: one per player
 
 
-struct Session {
-    std::mutex mu;                 // held while a route reads or changes this game
-    std::string initials;
-    GameState game;
-    int lastStretchStart = 0;      // which stretch the recursion tree should show
-    Clock::time_point lastUsed = Clock::now();
+struct playerSession {
+    mutex mu;                 // held while a route reads or changes this game
+    gameState game;
+    steadyClock::time_point lastUsed = steadyClock::now();
 };
 
-class SessionStore {
+class sessionStore {
 public:
     // Returns null when the server is full.
-    std::pair<std::string, std::shared_ptr<Session>> create() {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (sessions_.size() >= MAX_SESSIONS) dropIdle();
-        if (sessions_.size() >= MAX_SESSIONS) return {"", nullptr};
-        std::string id = newSessionId();
-        auto session = std::make_shared<Session>();
+    pair<string, shared_ptr<playerSession>> create() {
+        lock_guard<mutex> lock(mu_);
+        if (sessions_.size() >= maxSessions) dropIdle();
+        if (sessions_.size() >= maxSessions) return {"", nullptr};
+        string id = newSessionId();
+        auto session = make_shared<playerSession>();
         sessions_[id] = session;
         return {id, session};
     }
 
-    std::shared_ptr<Session> find(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mu_);
+    shared_ptr<playerSession> find(const string& id) {
+        lock_guard<mutex> lock(mu_);
         auto it = sessions_.find(id);
         if (it == sessions_.end()) return nullptr;
-        it->second->lastUsed = Clock::now();
+        it->second->lastUsed = steadyClock::now();
         return it->second;
     }
 
-    void remove(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mu_);
+    void remove(const string& id) {
+        lock_guard<mutex> lock(mu_);
         sessions_.erase(id);
     }
 
 private:
     void dropIdle() {
-        const auto now = Clock::now();
+        const auto now = steadyClock::now();
         for (auto it = sessions_.begin(); it != sessions_.end();) {
-            if (now - it->second->lastUsed > SESSION_IDLE_LIMIT) {
-                g_llm.endSession(it->first);
+            if (now - it->second->lastUsed > sessionIdleLimit) {
+                llm.endSession(it->first);
                 it = sessions_.erase(it);
             } else {
                 ++it;
@@ -177,61 +138,28 @@ private:
         }
     }
 
-    std::mutex mu_;
-    std::unordered_map<std::string, std::shared_ptr<Session>> sessions_;
+    mutex mu_;
+    unordered_map<string, shared_ptr<playerSession>> sessions_;
 };
 
-SessionStore g_sessions;
+sessionStore sessions;
 
-
-// High scores: a plain text file, one "INITIALS cents" line per score
-
-
-struct Score {
-    std::string initials;
-    long long scoreCents = 0;
-};
-
-class ScoreBoard {
-public:
-    explicit ScoreBoard(std::string path) : path_(std::move(path)) {}
-
-    void add(const std::string& initials, long long cents) {
-        std::lock_guard<std::mutex> lock(mu_);
-        std::ofstream file(path_, std::ios::app);
-        if (file) file << initials << ' ' << cents << '\n';
-        else std::cerr << "Could not write " << path_ << "\n";
-    }
-
-    std::vector<Score> top(std::size_t count) {
-        std::vector<Score> scores;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            std::ifstream file(path_);
-            std::string line;
-            while (std::getline(file, line)) {
-                std::istringstream parts(line);
-                Score score;
-                if (parts >> score.initials >> score.scoreCents) scores.push_back(score);
-            }
-        }
-        std::stable_sort(scores.begin(), scores.end(),
-                         [](const Score& a, const Score& b) { return a.scoreCents > b.scoreCents; });
-        if (scores.size() > count) scores.resize(count);
-        return scores;
-    }
-
-private:
-    std::string path_;
-    std::mutex mu_;
-};
-
-std::unique_ptr<ScoreBoard> g_scores;
-
-json scoresToJson(const std::vector<Score>& scores) {
+json scoresToJson(const vector<scoreEntry>& scores) {
     json list = json::array();
-    for (const Score& s : scores) list.push_back({{"initials", s.initials}, {"scoreCents", s.scoreCents}});
+    for (const scoreEntry& s : scores) list.push_back({{"initials", s.initials}, {"money", s.money}});
     return list;
+}
+
+// What the browser is allowed to see. The hidden squares are never sent.
+json stateToJson(const gameState& g) {
+    return {{"initials", g.initials},
+            {"money", g.money},
+            {"wager", g.wagerAmount},
+            {"level", g.level},
+            {"position", g.position},
+            {"checkpointPosition", g.checkpointPosition},
+            {"phase", toString(g.phase)},
+            {"odds", g.odds}};
 }
 
 // BRIDGES (runs once, when the game ends)
@@ -239,19 +167,23 @@ json scoresToJson(const std::vector<Score>& scores) {
 #ifndef WAGER_NO_BRIDGES
 
 // Call with the session locked: copies everything BRIDGES needs.
-bridges_view::GameData buildBridgesData(const Session& s) {
+bridges_view::GameData buildBridgesData(const playerSession& s) {
     bridges_view::GameData data;
     data.dpTable = probability::dpTable();
-    for (const probability::TreeNode& n : probability::recursionTree(s.lastStretchStart)) {
+    for (const probability::treeNode& n : probability::recursionTree(s.game.level)) {
         bridges_view::RecursionNode node;
         node.label = n.label;
         node.left = n.left;
         node.right = n.right;
         data.recursionTree.push_back(node);
     }
-    data.stretchNumber = s.game.stretchNumber;
-    data.survivalProbability = s.game.survivalHistory;
-    data.moneyCents = s.game.moneyHistory;
+    // One history point per finished stretch: stretch number 1, 2, 3, ...
+    for (size_t i = 0; i < s.game.history.size(); ++i) {
+        const historyPoint& point = s.game.history[i];
+        data.stretchNumber.push_back(static_cast<int>(i + 1));
+        data.survivalProbability.push_back(point.probability);
+        data.moneyCents.push_back(point.money * 100);   // bridgesView.h counts in cents
+    }
     return data;
 }
 
@@ -259,23 +191,23 @@ bridges_view::GameData buildBridgesData(const Session& s) {
 // upload is slow the response goes out without them and the thread finishes
 // on its own. Never throws; failures come back in "error".
 json runBridges(bridges_view::GameData data) {
-    auto promise = std::make_shared<std::promise<bridges_view::Links>>();
-    std::future<bridges_view::Links> future = promise->get_future();
-    std::thread([promise, data]() {
+    auto linkPromise = make_shared<promise<bridges_view::Links>>();
+    future<bridges_view::Links> linkFuture = linkPromise->get_future();
+    thread([linkPromise, data]() {
         try {
-            promise->set_value(bridges_view::visualizeGame(data));
+            linkPromise->set_value(bridges_view::visualizeGame(data));
         } catch (...) {
             bridges_view::Links failed;
             failed.error = "BRIDGES upload failed.";
-            promise->set_value(failed);
+            linkPromise->set_value(failed);
         }
     }).detach();
 
-    if (future.wait_for(std::chrono::seconds(BRIDGES_WAIT_SECONDS)) != std::future_status::ready) {
+    if (linkFuture.wait_for(chrono::seconds(bridgesWaitSeconds)) != future_status::ready) {
         return json::object({{"dpTable", ""}, {"recursionTree", ""}, {"lineChart", ""},
                              {"error", "The BRIDGES upload is taking too long."}});
     }
-    const bridges_view::Links links = future.get();
+    const bridges_view::Links links = linkFuture.get();
     json out = {{"dpTable", links.dpTable}, {"recursionTree", links.recursionTree},
                 {"lineChart", links.lineChart}};
     if (!links.error.empty()) out["error"] = links.error;
@@ -284,9 +216,9 @@ json runBridges(bridges_view::GameData data) {
 
 #else
 
-struct NoBridgesData {};
-NoBridgesData buildBridgesData(const Session&) { return {}; }
-json runBridges(NoBridgesData) { return nullptr; }   // JSON null: no links
+struct noBridgesData {};
+noBridgesData buildBridgesData(const playerSession&) { return {}; }
+json runBridges(noBridgesData) { return nullptr; }   // JSON null: no links
 
 #endif
 
@@ -298,7 +230,7 @@ void sendJson(httplib::Response& res, int status, const json& body) {
     res.set_content(body.dump(), "application/json");
 }
 
-void sendError(httplib::Response& res, int status, const std::string& message) {
+void sendError(httplib::Response& res, int status, const string& message) {
     sendJson(res, status, {{"error", message}});
 }
 
@@ -312,170 +244,132 @@ bool parseBody(const httplib::Request& req, httplib::Response& res, json& body) 
 }
 
 // Finds the session named in the body, or answers with the right error.
-std::shared_ptr<Session> findSession(const json& body, httplib::Response& res, std::string& id) {
+shared_ptr<playerSession> findSession(const json& body, httplib::Response& res, string& id) {
     if (!body.contains("sessionId") || !body["sessionId"].is_string()) {
         sendError(res, 400, "sessionId is required.");
         return nullptr;
     }
-    id = body["sessionId"].get<std::string>();
-    std::shared_ptr<Session> session = g_sessions.find(id);
+    id = body["sessionId"].get<string>();
+    shared_ptr<playerSession> session = sessions.find(id);
     if (!session) sendError(res, 404, "Unknown or expired session. Start a new game.");
     return session;
 }
 
-// Letters only, 1 to 3 of them, stored in upper case. Empty result = invalid.
-std::string cleanInitials(const std::string& raw) {
-    if (raw.empty() || raw.size() > 3) return "";
-    std::string out;
-    for (unsigned char c : raw) {
-        if (!std::isalpha(c) || c > 127) return "";
-        out += static_cast<char>(std::toupper(c));
-    }
-    return out;
-}
-
-LlmContext makeContext(LlmEvent event, const GameState& g, double nextOdds) {
+// llm_client.h counts in cents, so dollars are multiplied by 100 here.
+LlmContext makeContext(LlmEvent event, const gameState& g) {
     LlmContext ctx;
     ctx.event = event;
-    ctx.balanceCents = g.balanceCents;
-    ctx.startCents = START_CENTS;
-    ctx.lastWagerCents = g.lastWagerCents;
+    ctx.balanceCents = static_cast<long>(g.money * 100);
+    ctx.startCents = static_cast<long>(wager::START_MONEY * 100);
+    ctx.lastWagerCents = static_cast<long>(g.lastWager * 100);
     ctx.lastOdds = g.lastOdds;
     ctx.lastWon = g.lastWon;
-    ctx.lastProfitCents = g.lastProfitCents;
-    ctx.nextOdds = nextOdds;
+    ctx.lastProfitCents = static_cast<long>(g.lastProfit * 100);
+    ctx.nextOdds = g.odds;
     ctx.deaths = g.deaths;
     ctx.checkpoints = g.checkpointsReached;
     return ctx;
-}
-
-const char* resultName(StepResult r) {
-    switch (r) {
-        case StepResult::Moved:   return "moved";
-        case StepResult::Blocked: return "blocked";
-        case StepResult::Jumped:  return "jumped";
-        case StepResult::Died:    return "died";
-    }
-    return "moved";
 }
 
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 
-// POST /start   { initials }  ->  { sessionId, balanceCents, odds }
+// POST /start   { initials }  ->  { sessionId, state }
 void routeStart(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    if (!body.contains("initials") || !body["initials"].is_string()) {
-        return sendError(res, 400, "initials is required.");
+    string initials;
+    if (body.contains("initials") && body["initials"].is_string()) {
+        initials = body["initials"].get<string>();
     }
-    const std::string initials = cleanInitials(body["initials"].get<std::string>());
-    if (initials.empty()) return sendError(res, 400, "Initials must be 1 to 3 letters.");
 
-    auto created = g_sessions.create();
+    auto created = sessions.create();
     if (!created.second) return sendError(res, 503, "The server is full. Try again soon.");
 
-    Session& s = *created.second;
-    std::lock_guard<std::mutex> lock(s.mu);
-    s.initials = initials;
-    const double odds = probability::stretchSurvival(s.game.position);
-    g_llm.requestLine(created.first, makeContext(LlmEvent::BeforeWager, s.game, odds));
+    playerSession& s = *created.second;
+    lock_guard<mutex> lock(s.mu);
+    const char* seed = getenv("WAGER_SEED");
+    if (seed != nullptr && *seed != '\0') {
+        s.game.seedRandom(static_cast<unsigned>(strtoul(seed, nullptr, 10)));
+    }
+    s.game.startGame(initials);   // cleans the initials ("AAA" if empty)
+    llm.requestLine(created.first, makeContext(LlmEvent::BeforeWager, s.game));
 
-    sendJson(res, 200, {{"sessionId", created.first}, {"balanceCents", s.game.balanceCents}, {"odds", odds}});
+    sendJson(res, 200, {{"sessionId", created.first}, {"state", stateToJson(s.game)}});
 }
 
-// POST /wager   { sessionId, wagerCents }  ->  { wagerCents, balanceCents, odds, payoutCents }
+// POST /wager   { sessionId, wager }  ->  { state }
 // The server rolls the 10 squares here and keeps them secret.
 void routeWager(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    std::string id;
-    std::shared_ptr<Session> session = findSession(body, res, id);
+    string id;
+    shared_ptr<playerSession> session = findSession(body, res, id);
     if (!session) return;
-    if (!body.contains("wagerCents") || !body["wagerCents"].is_number_integer()) {
-        return sendError(res, 400, "wagerCents must be a whole number of cents.");
+    if (!body.contains("wager") || !body["wager"].is_number_integer()) {
+        return sendError(res, 400, "The wager must be a whole number of dollars.");
     }
-    const long long cents = body["wagerCents"].get<long long>();
+    const long long amount = body["wager"].get<long long>();
 
-    std::lock_guard<std::mutex> lock(session->mu);
-    GameState& g = session->game;
-    if (const char* problem = checkWager(g, cents)) return sendError(res, 409, problem);
+    lock_guard<mutex> lock(session->mu);
+    const string problem = session->game.placeWager(amount);
+    if (!problem.empty()) return sendError(res, 409, problem);
 
-    const double odds = probability::stretchSurvival(g.position);
-    std::vector<probability::Square> squares;
-    {
-        std::lock_guard<std::mutex> rngLock(g_rngMutex);
-        squares = probability::rollStretch(g.position, rng());
-    }
-    placeWager(g, static_cast<long>(cents), odds, std::move(squares));
-    session->lastStretchStart = g.stretchStart;
-
-    sendJson(res, 200, {{"wagerCents", g.wagerCents}, {"balanceCents", g.balanceCents},
-                        {"odds", odds}, {"payoutCents", payoutCents(g.wagerCents, odds)}});
+    sendJson(res, 200, {{"state", stateToJson(session->game)}});
 }
 
 // POST /step   { sessionId, action: "forward" | "up" }
-//   -> { result, position, balanceCents, rewardCents, atCheckpoint, nextOdds,
-//        gameOver, bridges, fellAt }
-// nextOdds is a number when a new wager is due (checkpoint or after a death),
-// otherwise null. bridges is filled in only when the game is over. fellAt is
-// the square the player fell on, only when result is "died".
+//   -> { move, exploded, outcome, reward, state, bridges }
+// bridges is filled in only when the outcome is "gameover".
 void routeStep(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    std::string id;
-    std::shared_ptr<Session> session = findSession(body, res, id);
+    string id;
+    shared_ptr<playerSession> session = findSession(body, res, id);
     if (!session) return;
-    if (!body.contains("action") || !body["action"].is_string()) {
+    playerAction action = playerAction::forward;
+    if (!body.contains("action") || !body["action"].is_string() ||
+        !actionFromString(body["action"].get<string>(), action)) {
         return sendError(res, 400, "action must be \"forward\" or \"up\".");
     }
-    const std::string name = body["action"].get<std::string>();
-    if (name != "forward" && name != "up") return sendError(res, 400, "action must be \"forward\" or \"up\".");
-    const Action action = (name == "up") ? Action::Up : Action::Forward;
 
     json reply;
-    bool sendBridges = false;
+    bool gameOver = false;
 #ifndef WAGER_NO_BRIDGES
     bridges_view::GameData bridgesData;
 #else
-    NoBridgesData bridgesData;
+    noBridgesData bridgesData;
 #endif
     {
-        std::lock_guard<std::mutex> lock(session->mu);
-        GameState& g = session->game;
-        if (g.gameOver) return sendError(res, 409, "The game is over.");
-        if (!g.walking) return sendError(res, 409, "Place a wager before moving.");
+        lock_guard<mutex> lock(session->mu);
+        gameState& g = session->game;
+        const stepOutcome out = g.step(action);
+        if (!out.valid) return sendError(res, 409, out.error);
 
-        const StepOutcome out = step(g, action);
-
-        const bool wagerDue = !g.walking && !g.gameOver;
-        double nextOdds = 0.0;
-        if (wagerDue) nextOdds = probability::stretchSurvival(g.position);
-
-        if (out.result == StepResult::Died && !g.gameOver) {
-            g_llm.requestLine(id, makeContext(LlmEvent::AfterDeath, g, nextOdds));
-        } else if (out.reachedCheckpoint) {
-            const LlmEvent event = (g.balanceCents > START_CENTS) ? LlmEvent::PlayerAhead : LlmEvent::Checkpoint;
-            g_llm.requestLine(id, makeContext(event, g, nextOdds));
+        if (out.outcome == outcomeKind::died) {
+            llm.requestLine(id, makeContext(LlmEvent::AfterDeath, g));
+        } else if (out.outcome == outcomeKind::checkpoint) {
+            const LlmEvent event = (g.money > wager::START_MONEY) ? LlmEvent::PlayerAhead : LlmEvent::Checkpoint;
+            llm.requestLine(id, makeContext(event, g));
         }
 
-        reply = {{"result", resultName(out.result)}, {"position", g.position},
-                 {"balanceCents", g.balanceCents}, {"rewardCents", out.rewardCents},
-                 {"atCheckpoint", out.reachedCheckpoint},
-                 {"nextOdds", wagerDue ? json(nextOdds) : json(nullptr)},
-                 {"gameOver", g.gameOver}, {"bridges", nullptr}};
-        if (out.result == StepResult::Died) reply["fellAt"] = out.squareIndex;
+        reply = {{"move", toString(out.move)},
+                 {"exploded", out.exploded},
+                 {"outcome", toString(out.outcome)},
+                 {"reward", out.reward},
+                 {"state", stateToJson(g)},
+                 {"bridges", nullptr}};
 
-        if (g.gameOver) {                        // the game ends here: no score is saved
-            sendBridges = true;
+        if (out.outcome == outcomeKind::gameOver) {   // the game ends here: no score is saved
+            gameOver = true;
             bridgesData = buildBridgesData(*session);
-            g_llm.endSession(id);
+            llm.endSession(id);
         }
     }
-    if (sendBridges) {
-        reply["bridges"] = runBridges(std::move(bridgesData));   // lock is released while uploading
-        g_sessions.remove(id);
+    if (gameOver) {
+        reply["bridges"] = runBridges(move(bridgesData));   // lock is released while uploading
+        sessions.remove(id);
     }
     sendJson(res, 200, reply);
 }
@@ -484,58 +378,61 @@ void routeStep(const httplib::Request& req, httplib::Response& res) {
 void routeDialogue(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    std::string id;
+    string id;
     if (!findSession(body, res, id)) return;
-    sendJson(res, 200, {{"line", g_llm.pollLine(id)}});
+    sendJson(res, 200, {{"line", llm.pollLine(id)}});
 }
 
 // POST /exit   { sessionId, confirmed? }
 //   confirmed omitted or true: leave the game, save the score, run BRIDGES.
-//     -> { exited: true, scoreCents, scores, bridges }
+//     -> { exited: true, score, scores, bridges }
 //   confirmed false: the player only clicked Exit. HOUSE gets one attempt to
 //     change their mind (poll /dialogue for it); the game goes on.
 //     -> { exited: false }
 void routeExit(const httplib::Request& req, httplib::Response& res) {
     json body;
     if (!parseBody(req, res, body)) return;
-    std::string id;
-    std::shared_ptr<Session> session = findSession(body, res, id);
+    string id;
+    shared_ptr<playerSession> session = findSession(body, res, id);
     if (!session) return;
     const bool confirmed = !(body.contains("confirmed") && body["confirmed"] == false);
 
 #ifndef WAGER_NO_BRIDGES
     bridges_view::GameData bridgesData;
 #else
-    NoBridgesData bridgesData;
+    noBridgesData bridgesData;
 #endif
     long long score = 0;
+    string initials;
     {
-        std::lock_guard<std::mutex> lock(session->mu);
-        GameState& g = session->game;
-        if (g.gameOver) return sendError(res, 409, "The game is over.");
-        if (!atCheckpoint(g)) return sendError(res, 409, "You can only exit at a checkpoint.");
+        lock_guard<mutex> lock(session->mu);
+        gameState& g = session->game;
 
         if (!confirmed) {
-            const double nextOdds = probability::stretchSurvival(g.position);
-            g_llm.requestLine(id, makeContext(LlmEvent::TryingToExit, g, nextOdds));
+            if (g.phase != gamePhase::checkpoint) return sendError(res, 409, "You can only exit at a checkpoint.");
+            llm.requestLine(id, makeContext(LlmEvent::TryingToExit, g));
             return sendJson(res, 200, {{"exited", false}});
         }
-        score = g.balanceCents;
-        g_scores->add(session->initials, score);
-        bridgesData = buildBridgesData(*session);
-        g_llm.endSession(id);
-    }
-    g_sessions.remove(id);
+        const string problem = g.exitGame();
+        if (!problem.empty()) return sendError(res, 409, problem);
 
-    json reply = {{"exited", true}, {"scoreCents", score},
-                  {"scores", scoresToJson(g_scores->top(TOP_SCORES))}};
-    reply["bridges"] = runBridges(std::move(bridgesData));
+        score = g.finalScore;
+        initials = g.initials;
+        bridgesData = buildBridgesData(*session);
+        llm.endSession(id);
+    }
+    sessions.remove(id);
+    saveScore(initials, score);
+
+    json reply = {{"exited", true}, {"score", score},
+                  {"scores", scoresToJson(topScores(wager::TOP_SCORES_SHOWN))}};
+    reply["bridges"] = runBridges(move(bridgesData));
     sendJson(res, 200, reply);
 }
 
-// GET /scores   ->  { scores: [ { initials, scoreCents }, ... ] }
+// GET /scores   ->  { scores: [ { initials, money }, ... ] }
 void routeScores(const httplib::Request&, httplib::Response& res) {
-    sendJson(res, 200, {{"scores", scoresToJson(g_scores->top(TOP_SCORES))}});
+    sendJson(res, 200, {{"scores", scoresToJson(topScores(wager::TOP_SCORES_SHOWN))}});
 }
 
 // ---------------------------------------------------------------------------
@@ -545,18 +442,18 @@ void routeScores(const httplib::Request&, httplib::Response& res) {
 // The folder that holds index.html: FRONTEND_DIR, or the first of the usual
 // places that has one. Never falls back to the repository root, so the C++
 // sources are not served by accident.
-std::string findFrontendDir() {
-    std::vector<std::string> candidates;
-    if (const char* env = std::getenv("FRONTEND_DIR")) {
-        std::error_code ignored;
+string findFrontendDir() {
+    vector<string> candidates;
+    if (const char* env = getenv("FRONTEND_DIR")) {
+        error_code ignored;
         if (!fs::exists(fs::path(env) / "index.html", ignored)) {
-            std::cerr << "FRONTEND_DIR=" << env << " has no index.html; looking in the usual places.\n";
+            cerr << "FRONTEND_DIR=" << env << " has no index.html; looking in the usual places.\n";
         }
         candidates.push_back(env);
     }
     for (const char* dir : {"../Frontend", "../frontend", "Frontend", "frontend"}) candidates.push_back(dir);
-    for (const std::string& dir : candidates) {
-        std::error_code ignored;
+    for (const string& dir : candidates) {
+        error_code ignored;
         if (fs::exists(fs::path(dir) / "index.html", ignored)) return dir;
     }
     return "";
@@ -565,17 +462,14 @@ std::string findFrontendDir() {
 }  // namespace
 
 int main() {
-    const char* scoresPath = std::getenv("SCORES_FILE");
-    g_scores = std::make_unique<ScoreBoard>(scoresPath ? scoresPath : "scores.txt");
-
     int port = config::PORT;
-    if (const char* env = std::getenv("PORT")) {
-        const int value = std::atoi(env);
+    if (const char* env = getenv("PORT")) {
+        const int value = atoi(env);
         if (value > 0 && value < 65536) port = value;
     }
 
     httplib::Server server;
-    server.set_payload_max_length(MAX_BODY_BYTES);
+    server.set_payload_max_length(maxBodyBytes);
 
     // httplib sets SO_REUSEPORT by default, which lets a second copy of this
     // program listen on the same port and quietly split the traffic with the
@@ -585,7 +479,7 @@ int main() {
         httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
     });
 
-    server.set_exception_handler([](const httplib::Request&, httplib::Response& res, std::exception_ptr) {
+    server.set_exception_handler([](const httplib::Request&, httplib::Response& res, exception_ptr) {
         sendError(res, 500, "Something went wrong on the server.");
     });
     server.set_error_handler([](const httplib::Request& req, httplib::Response& res) {
@@ -603,35 +497,36 @@ int main() {
     server.Post("/exit", routeExit);
     server.Get("/scores", routeScores);
 
-    const std::string frontend = findFrontendDir();
+    const string frontend = findFrontendDir();
     if (frontend.empty()) {
-        std::cerr << "Frontend folder not found (no index.html). Only the routes are being served.\n"
+        cerr << "Frontend folder not found (no index.html). Only the routes are being served.\n"
                   << "Set FRONTEND_DIR to the folder that holds index.html.\n";
     } else if (!server.set_mount_point("/", frontend)) {
-        std::cerr << "Could not serve the frontend folder: " << frontend << "\n";
+        cerr << "Could not serve the frontend folder: " << frontend << "\n";
     } else {
-        std::cout << "Serving the frontend from " << fs::absolute(frontend).lexically_normal().string() << "\n";
+        cout << "Serving the frontend from " << fs::absolute(frontend).lexically_normal().string() << "\n";
     }
 
-    std::cout << "Wager Platformer server on port " << port << "\n"
+    cout << "Wager Platformer server on port " << port << "\n"
+              << "  Scores:  " << scoresFilePath() << "\n"
               << "  LLM:     " << (config::llmApiKey().empty() ? "no ANTHROPIC_API_KEY set, using canned lines" : "enabled") << "\n";
 #ifdef WAGER_NO_BRIDGES
-    std::cout << "  BRIDGES: compiled out (WAGER_NO_BRIDGES)\n";
+    cout << "  BRIDGES: compiled out (WAGER_NO_BRIDGES)\n";
 #else
-    std::cout << "  BRIDGES: " << (std::getenv("BRIDGES_API_KEY") ? "credentials found" : "no BRIDGES_API_KEY set, visualization skipped") << "\n";
+    cout << "  BRIDGES: " << (getenv("BRIDGES_API_KEY") ? "credentials found" : "no BRIDGES_API_KEY set, visualization skipped") << "\n";
 #endif
-    const char* codespace = std::getenv("CODESPACE_NAME");
-    const char* domain = std::getenv("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN");
+    const char* codespace = getenv("CODESPACE_NAME");
+    const char* domain = getenv("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN");
     if (codespace != nullptr && domain != nullptr) {
-        std::cout << "  Codespace URL: https://" << codespace << "-" << port << "." << domain << "/\n";
+        cout << "  Codespace URL: https://" << codespace << "-" << port << "." << domain << "/\n";
     } else {
-        std::cout << "  Local URL: http://localhost:" << port << "/\n";
+        cout << "  Local URL: http://localhost:" << port << "/\n";
     }
-    std::cout.flush();
+    cout.flush();
 
     // 0.0.0.0, not localhost: a Codespace forwards the port from outside the container.
     if (!server.listen("0.0.0.0", port)) {
-        std::cerr << "Could not listen on port " << port << " (already in use?).\n";
+        cerr << "Could not listen on port " << port << " (already in use?).\n";
         return 1;
     }
     return 0;

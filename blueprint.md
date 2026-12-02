@@ -90,7 +90,7 @@ Draws the game, plays animation and sound, and handles the keyboard. It never ca
 - **showResults(title, score, scores, links):** show the end screen with the score, the top 10 list, and the three BRIDGES links (only the ones that exist).
 
 ### World and camera
-- **addMarker(index, type):** place a checkpoint flag or a crater on the floor.
+- **markers(index, type):** place a checkpoint flag or a crater on the floor.
 - **pruneMarkers():** remove markers that scrolled off behind the player.
 - **clearMarkersAfter(index):** after a death, remove the crater and flag of the failed stretch.
 - **clearWorld():** remove all markers (new game).

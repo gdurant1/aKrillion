@@ -94,9 +94,9 @@ wager-platformer/
     ├── main.cpp          # HTTP server and routes
     ├── probability.h     # probability calculator interface
     ├── probability.cpp   # recursion + dynamic programming
-    ├── bridges_view.h    # BRIDGES visualization (header-only, inline functions)
-    ├── game_state.h      # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
-    ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
+    ├── bridgesView.h    # BRIDGES visualization (header-only, inline functions)
+    ├── gameState.h      # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
+    ├── llmClient.h      # prompt building and LLM API call (header-only, inline functions)
     └── config.h          # API key loading, model name, port, house edge
 ```
 
