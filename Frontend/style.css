@@ -168,8 +168,9 @@ body {
     box-shadow: 0 0 40px rgba(122, 162, 247, 0.35);
 }
 
-/* ---------- Floor (cyberpunk plating) ---------- */
-/* Dark perforated metal plates, dim seams, blue edge light, circuit trace */
+/* ---------- Floor (cyberpunk plating, always visible) ---------- */
+/* Dark perforated metal plates, dim seams, blue edge light, circuit trace.
+   Mines are hidden under it and are never drawn until they explode. */
 
 #floor {
     position: absolute;
@@ -184,7 +185,7 @@ body {
             linear-gradient(90deg, var(--panel) 3px, transparent 3px),
             linear-gradient(var(--panel) 3px, transparent 3px);
     background-size: 16px 16px, 96px 100%, 100% 48px;
-    background-position: 8px 8px, 0 0, 0 0;
+    background-position: calc(8px - var(--scroll-x, 0px)) 8px, calc(0px - var(--scroll-x, 0px)) 0, 0 0;
     box-shadow:
             inset 0 4px 0 var(--blue),
             0 -4px 14px rgba(122, 162, 247, 0.35);
@@ -205,55 +206,131 @@ body {
             var(--cyan) 52px 60px,
             transparent 60px 96px
     );
+    background-position: calc(0px - var(--scroll-x, 0px)) 0;
     opacity: 0.45;
 }
 
-/* ---------- Course squares (added by game.js) ---------- */
+/* ---------- Course markers (added by game.js): checkpoint flags and craters ---------- */
 
 #course {
     position: absolute;
     left: 0;
-    right: 0;
     bottom: var(--floor-height);
+    width: 100%;
     height: var(--tile);
     z-index: 3;
-    display: flex;
+    will-change: transform;
 }
 
 .square {
-    position: relative;
-    flex: 0 0 var(--tile);
+    position: absolute;
+    bottom: 0;
+    left: calc(var(--i, 0) * var(--tile));
     width: var(--tile);
     height: var(--tile);
 }
 
-.square.floor {
-    background: transparent;
+.square.reveal {
+    transform-origin: 50% 100%;
+    animation: pop-in 0.15s ease-out;
 }
 
-/* Block: a "?" block the player jumps onto */
-.square.block {
-    background: var(--yellow);
-    border: 4px solid var(--orange);
-    box-shadow: inset 0 0 0 4px var(--panel);
-}
-
-.square.block::after {
-    content: "?";
+/* Checkpoint: a flag pole standing on the floor */
+.square.checkpoint::before {
+    content: "";
     position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: bold;
-    font-size: 1.4rem;
-    color: var(--bg-dark);
+    left: 22px;
+    bottom: 0;
+    width: 4px;
+    height: 84px;
+    background: var(--fg);
+    box-shadow: 14px 6px 0 6px var(--green);
 }
 
-/* Pit: a gap in the floor */
-.square.pit {
-    background: var(--bg-dark);
-    box-shadow: 0 var(--floor-height) 0 var(--bg-dark);
+/* Crater: left on the floor where a mine exploded (the only way a mine is ever shown) */
+.square.crater {
+    bottom: -6px;
+    left: calc(var(--i, 0) * var(--tile) + 4px);
+    width: 40px;
+    height: 14px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, var(--bg-dark) 0 55%, var(--orange) 70%, transparent 76%);
+}
+
+/* ---------- Explosion (added by game.js when the player lands on a mine) ---------- */
+
+.explosion {
+    position: absolute;
+    z-index: 12;
+    left: calc(var(--player-x) - 24px);
+    bottom: calc(var(--floor-height) - 20px);
+    width: 80px;
+    height: 80px;
+    border-radius: 50%;
+    background: radial-gradient(
+            circle,
+            var(--yellow) 0 25%,
+            var(--orange) 26% 55%,
+            var(--red) 56% 75%,
+            transparent 76%
+    );
+    pointer-events: none;
+    animation: explode 0.5s ease-out forwards;
+}
+
+/* Shock ring */
+.explosion::before {
+    content: "";
+    position: absolute;
+    inset: -14px;
+    border-radius: 50%;
+    border: 4px solid var(--orange);
+    animation: explode-ring 0.5s ease-out forwards;
+}
+
+/* Sparks flying outward */
+.explosion::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    background: transparent;
+    box-shadow:
+            0 -40px var(--yellow), 34px -20px var(--orange), 40px 12px var(--yellow),
+            20px 38px var(--orange), -22px 36px var(--yellow), -40px 8px var(--orange),
+            -34px -24px var(--yellow);
+    animation: explode-sparks 0.5s ease-out forwards;
+}
+
+@keyframes explode {
+    0%   { transform: scale(0.2); opacity: 1; }
+    60%  { opacity: 1; }
+    100% { transform: scale(1.6); opacity: 0; }
+}
+
+@keyframes explode-ring {
+    from { transform: scale(0.4); opacity: 1; }
+    to   { transform: scale(1.4); opacity: 0; }
+}
+
+@keyframes explode-sparks {
+    from { transform: scale(0.3); opacity: 1; }
+    to   { transform: scale(1.8); opacity: 0; }
+}
+
+/* Short screen shake while the blast plays */
+#game.shake {
+    animation: shake 0.3s linear;
+}
+
+@keyframes shake {
+    0%, 100% { transform: translate(0, 0); }
+    20% { transform: translate(-4px, 2px); }
+    40% { transform: translate(4px, -3px); }
+    60% { transform: translate(-3px, -2px); }
+    80% { transform: translate(3px, 3px); }
 }
 
 /* ---------- Sprites (pixel art, 1 unit = 4px) ---------- */
@@ -340,8 +417,49 @@ body {
     100% { transform: translateY(0); }
 }
 
+@keyframes walk-step {
+    0%   { transform: translateY(0); }
+    50%  { transform: translateY(-2px); }
+    100% { transform: translateY(0); }
+}
+
+@keyframes pop-in {
+    from { transform: scale(0.6); opacity: 0; }
+    to   { transform: scale(1); opacity: 1; }
+}
+
+@keyframes level-bump {
+    0%, 100% { transform: scale(1); }
+    50%      { transform: scale(1.5); }
+}
+
 #llm {
     animation: bob 1.6s ease-in-out infinite;
+}
+
+/* Walk cycle: quick two-step bob while the world scrolls */
+#player.walking {
+    animation: walk-step 0.16s steps(2) infinite;
+}
+
+#player.dead::before {
+    filter: grayscale(0.6);
+}
+
+#level-number.bump {
+    animation: level-bump 0.4s ease-out;
+}
+
+/* "+$X" text that rises above the player at a checkpoint */
+.coin-pop {
+    position: absolute;
+    z-index: 15;
+    left: var(--player-x);
+    bottom: calc(var(--floor-height) + 56px);
+    font-weight: bold;
+    color: var(--yellow);
+    text-shadow: 0 2px 0 var(--bg-dark);
+    pointer-events: none;
 }
 
 #player.jump {
@@ -555,11 +673,12 @@ button:focus-visible {
     margin: 0;
 }
 
-#bridges-link {
+.bridges-link {
+    margin-left: 8px;
     color: var(--cyan);
 }
 
-#bridges-link:hover {
+.bridges-link:hover {
     color: var(--purple);
 }
 
@@ -595,7 +714,14 @@ button:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
     #llm,
-    #player.jump {
+    #player.jump,
+    #player.walking,
+    .square.reveal,
+    .explosion,
+    .explosion::before,
+    .explosion::after,
+    #game.shake,
+    #level-number.bump {
         animation: none;
     }
 }

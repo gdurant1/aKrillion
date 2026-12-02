@@ -4,13 +4,16 @@ const api = (function () {
     // full server address here, such as "https://example-8080.app.github.dev".
     const SERVER_URL = "";
 
-    const REQUEST_TIMEOUT_MS = 10000;
+    const REQUEST_TIMEOUT_MS = 20000;   // exit and game over wait up to 10 s for BRIDGES
     const DIALOGUE_POLL_MS = 400;
     const DIALOGUE_MAX_WAIT_MS = 5000;
 
     let sessionId = null;
 
+    // -----------------------------------------------------------------------
     // Errors
+    // -----------------------------------------------------------------------
+
     // Thrown for any failed request so game.js can catch one kind of error.
     class ApiError extends Error {
         constructor(message, status) {
@@ -20,8 +23,10 @@ const api = (function () {
         }
     }
 
-
+    // -----------------------------------------------------------------------
     // Low-level request helpers (nothing outside this file uses these)
+    // -----------------------------------------------------------------------
+
     async function request(method, route, data) {
         const controller = new AbortController();
         const timer = setTimeout(function () {
@@ -98,16 +103,18 @@ const api = (function () {
         });
     }
 
+    // -----------------------------------------------------------------------
     // Public functions (one per server route)
+    // -----------------------------------------------------------------------
 
-    // Begin a game. Returns { sessionId, balanceCents, odds }.
+    // Begin a game. Returns { sessionId, state }.
     async function startGame(initials) {
         const result = await post("/start", { initials: initials });
         sessionId = result.sessionId;
         return result;
     }
 
-    // Place a wager in cents. Returns { wagerCents, balanceCents }.
+    // Place a wager in cents. Returns { state }.
     async function placeWager(wagerCents) {
         return post("/wager", {
             sessionId: requireSession(),
@@ -116,12 +123,16 @@ const api = (function () {
     }
 
     // Move. action is "forward" or "up". See the contract above for the reply.
+    // When the game is over the session ends on this side too.
     async function takeStep(action) {
         const result = await post("/step", {
             sessionId: requireSession(),
             action: action
         });
-        result.bridges = normalizeBridges(result.bridges);
+        if (result.outcome === "gameover") {
+            result.bridges = normalizeBridges(result.bridges);
+            sessionId = null;
+        }
         return result;
     }
 
@@ -146,8 +157,14 @@ const api = (function () {
         return "";
     }
 
-    // Exit at a checkpoint. Returns { scoreCents, scores, bridges } and ends
-    // the session on this side.
+    // First click on Exit: lets the LLM character try to change the player's
+    // mind. The player stays in the game. Fetch the line with waitForDialogue.
+    async function askToExit() {
+        return post("/exit", { sessionId: requireSession(), confirmed: false });
+    }
+
+    // Exit at a checkpoint. Returns { exited, scoreCents, scores, bridges } and
+    // ends the session on this side.
     async function exitGame() {
         const result = await post("/exit", { sessionId: requireSession() });
         result.bridges = normalizeBridges(result.bridges);
@@ -173,6 +190,7 @@ const api = (function () {
         takeStep: takeStep,
         pollDialogue: pollDialogue,
         waitForDialogue: waitForDialogue,
+        askToExit: askToExit,
         exitGame: exitGame,
         getScores: getScores,
         endSession: endSession

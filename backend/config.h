@@ -34,3 +34,21 @@ inline const double HOUSE_EDGE = 0.0;   // 0 = fair payout
 inline const int    PORT       = 8080;
 
 }  // namespace config
+
+// ---- Game rules (used by probability.h and game_state.h) -------------------
+namespace wager {
+
+using config::HOUSE_EDGE;                              // 0 = fair payout
+
+inline constexpr int       STRETCH_LENGTH      = 10;       // squares between checkpoints
+inline constexpr long long START_MONEY_CENTS   = 10000;    // $100.00
+inline constexpr long long MIN_WAGER_CENTS     = 100;      // $1.00
+inline constexpr double    MIN_SURVIVAL_PROB   = 0.01;     // keeps the payout from exploding
+inline constexpr long long MAX_MONEY_CENTS     = 100000000000000LL;   // $1 trillion: stops overflow and keeps the
+                                                                      // number exact in the browser (JavaScript)
+inline constexpr int       JUMP_WINDOW_MS      = 1000;     // Forward within this time after Up jumps over a square
+                                                           // (keep above JUMP_AIR_MS in game.js, plus network delay)
+inline constexpr size_t    TOP_SCORES_SHOWN    = 10;
+inline const char*         SCORES_FILE         = "scores.txt";   // "INITIALS cents" per line
+
+}  // namespace wager

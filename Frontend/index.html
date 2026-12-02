@@ -28,7 +28,7 @@
         </section>
     </header>
 
-    <!-- Game area: sprites, course squares, floor -->
+    <!-- Game area: sprites, course markers (flags, craters), and the always-visible floor -->
     <section id="stage">
         <div id="llm" class="sprite" aria-label="LLM character"></div>
         <div id="player" class="sprite" aria-label="Player"></div>
@@ -79,13 +79,17 @@
         <p id="results-score"></p>
         <ol id="scores-list"></ol>
         <p id="bridges-link-line" hidden>
-            <a id="bridges-link" href="#" target="_blank" rel="noopener">View BRIDGES visualization</a>
+            BRIDGES:
+            <a id="bridges-dp" class="bridges-link" href="#" target="_blank" rel="noopener" hidden>DP table</a>
+            <a id="bridges-tree" class="bridges-link" href="#" target="_blank" rel="noopener" hidden>Recursion tree</a>
+            <a id="bridges-chart" class="bridges-link" href="#" target="_blank" rel="noopener" hidden>Line chart</a>
         </p>
         <button type="button" id="restart-button">Play again</button>
     </section>
 
 </main>
 
+<script src="api.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
