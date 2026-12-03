@@ -513,6 +513,15 @@ const playSound = (name) => {
     });
 };
 
+const stopSound = (name) => {
+    const sound = sounds[name];
+    if (!sound) {
+        return;
+    }
+    sound.pause();
+    sound.currentTime = 0;
+};
+
 const promptInitials = () => {
     inputLocked = true;
     elements.results.hidden = true;
@@ -854,6 +863,7 @@ const bindEvents = () => {
     });
 
     elements.restartButton.addEventListener("click", () => {
+        stopSound("death");
         api.endSession();
         state = null;
         clearWorld();
