@@ -4,7 +4,7 @@ const stretchLength = 10;
 
 const walkMs = 180;
 const jumpRiseMs = 150;
-const jumpAirMs = 600;
+const jumpAirMs = 500;
 const jumpFallMs = 150;
 const jumpOverMs = 350;
 const hopMs = 300;

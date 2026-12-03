@@ -39,7 +39,7 @@ inline constexpr long long START_MONEY         = 100;
 inline constexpr long long MIN_WAGER           = 1;
 inline constexpr double    MIN_SURVIVAL_PROB   = 0.01;
 inline constexpr long long MAX_MONEY           = 1000000000000LL;
-inline constexpr int       JUMP_WINDOW_MS      = 1000;
+inline constexpr int       JUMP_WINDOW_MS      = 800;
 inline constexpr size_t    TOP_SCORES_SHOWN    = 10;
 inline const char*         SCORES_FILE         = "scores.txt";
 

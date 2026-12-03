@@ -47,14 +47,14 @@ profit = payout - wager
 `edge` is a single constant in `config.h`. Setting it to 0 gives the fair payout.
 
 ### Undecided
-- **Jump window.** How long the player stays in the air after Up, waiting for Forward. It should be short, similar to Super Mario. The exact time is not set yet (`JUMP_WINDOW_MS` in `config.h`, and `JUMP_AIR_MS` in `game.js`, which must stay shorter).
+- **Jump window.** How long the player stays in the air after Up, waiting for Forward. It should be short, similar to Super Mario. The exact time is not set yet (`JUMP_WINDOW_MS` in `config.h`, and `jumpAirMs` in `game.js`, which must stay shorter).
 - **Mine after a jump.** Landing on a mine currently explodes, the same as walking onto one.
 - **How the odds are calculated.** Decided by the team member writing the probability code, including whether jumping over squares should change them. Jumping is unlimited, so a player who always jumps lands on only 5 of the 10 squares (the last is always the checkpoint).
 
 ## Technical Design
 
 ### Stack
-- **Frontend:** HTML, CSS, JavaScript (canvas)
+- **Frontend:** HTML, CSS, JavaScript (DOM and CSS)
 - **Backend:** C++ (HTTP server)
 - **LLM:** hosted Anthropic API (model set in `config.h`, currently `claude-haiku-5-5`), called from the C++ backend so the API key is never exposed in the browser
 - **Visualization:** BRIDGES (C++), required for the assignment; used to visualize the data structures and algorithm results
@@ -70,7 +70,7 @@ profit = payout - wager
 2. `main.cpp` passes the state to `probability.h` and gets the survival odds back, which are shown before the wager. `probability.h` and `gameState.h` also keep the DP table, recursion results, and a history of survival probability and money in memory for the whole game.
 3. After the wager, the server rolls all 10 squares of the stretch and stores them. The browser never receives mine positions, only whether the player exploded, so players cannot read the mines ahead of time.
 4. `main.cpp` updates money, position, and checkpoint through `gameState.h`.
-5. On key moments, `main.cpp` passes the state and probabilities to `llm_client.h`.
+5. On key moments, `main.cpp` passes the state and probabilities to `llmClient.h`.
 6. The server returns the result and dialogue to the browser, which displays them.
 7. When the player exits or the game is over, `main.cpp` passes the saved data to `bridgesView.h` for visualization, and saves the score.
 
@@ -87,21 +87,21 @@ aKrillion/
 │   ├── devcontainer.json # Codespace setup: tools, port 8080, recommended secrets
 │   └── setup.sh          # installs libraries, downloads BRIDGES, builds the server
 ├── Frontend/
-│   ├── index.html        # page structure, canvas, speech bubble
+│   ├── index.html        # page structure, speech bubble, results screen
 │   ├── style.css         # layout and styling
 │   ├── game.js           # game loop, movement, drawing, keyboard input
 │   ├── api.js            # all fetch calls to the C++ server
 │   └── audio/            # music.mp3, death.mp3, jump.mp3, explosion.mp3, checkpoint.mp3
 └── backend/
     ├── CMakeLists.txt    # CMake build file
-    ├── build.sh          # one-command build (finds BRIDGES if installed)
     ├── main.cpp          # HTTP server and routes
     ├── probability.h     # recursion + dynamic programming (header-only)
+    ├── probability_test.cc # checks probability.h by simulation (not part of the game build)
     ├── bridgesView.h     # BRIDGES visualization (header-only, inline functions)
     ├── gameState.h       # money, wager, position, checkpoint, state updates, payout, game-over check (header-only, inline functions)
-    ├── llm_client.h      # prompt building and LLM API call (header-only, inline functions)
+    ├── llmClient.h       # prompt building and LLM API call (header-only, inline functions)
     ├── config.h          # API key loading, model name, port, house edge
-    ├── httplib.
+    ├── httplib.h
     └── json.hpp
 ```
 
@@ -129,16 +129,16 @@ Character: **HOUSE**, a deadpan, robotic AI that talks like a system readout but
 Design notes: call the LLM asynchronously so the game never freezes, keep canned fallback lines in case the call fails, keep a short conversation history for consistency, and limit calls per player.
 
 ### Implementation Notes
-- Store money as whole cents (integers) and round payouts to a cent so totals never drift.
+- Money is whole dollars only, with no cents. Store it as integers, and round any payout with decimals down to the whole dollar.
 - Set a minimum survival probability (for example, 0.01) so a very unlikely stretch cannot produce a huge payout.
-- Cap the player's money at $1 trillion (`MAX_MONEY_CENTS`), so the total cannot overflow and stays exact in the browser.
+- Cap the player's money at $1 trillion (`MAX_MONEY`), so the total cannot overflow and stays exact in the browser.
 - The game rules are constants in `config.h` (starting money, minimum wager, stretch length, jump window, money cap, scores file).
-- The header-only files (`llm_client.h`, `bridgesView.h`) mark their functions `inline` so including them from more than one file does not cause duplicate-definition errors.
+- The header-only files (`llmClient.h`, `bridgesView.h`) mark their functions `inline` so including them from more than one file does not cause duplicate-definition errors.
 - Include the BRIDGES header only where it is needed, because it is large and slows compilation of every file that includes it.
 
 ### High Scores
 - Scores are saved on the server, not in the browser, so players cannot edit them and everyone shares one list.
-- Use a small file such as `scores.txt`, with one line per score: initials and money in cents (for example `AAA 125050`). Sort on read to build the top list.
+- Use a small file such as `scores.txt`, with one line per score: initials and money in whole dollars (for example `AAA 1250`). Sort on read to build the top list.
 - The score is saved when the player exits (at a checkpoint or right after a death). A game over (not enough money for the $1 minimum wager) is not saved, so the list does not fill with zeros.
 - Validate initials on the server: letters only, 3 characters maximum, no spaces.
 - Protect writes with a `std::mutex` so two players finishing at once do not corrupt the file.
@@ -194,7 +194,7 @@ The work is split by area. Durant owns the game, Bruce owns the LLM, and Adam ow
 - Build the prompt from the game state and probabilities, call the LLM API asynchronously, keep a short conversation history, and limit calls per player.
 
 ### Adam: Probability
-**Files:** `backend/probability.h`, `backend/probability.cpp`
+**Files:** `backend/probability.h` (header-only), `backend/probability_test.cc`
 
 - Calculate the probability of a mine, and the survival probability of a 10-square stretch, using recursion and dynamic programming.
 - Decide how the odds are calculated, including whether jumping over squares should change them (see Undecided above).
@@ -208,7 +208,7 @@ The work is split by area. Durant owns the game, Bruce owns the LLM, and Adam ow
 - `config.h` holds the settings: how the API key is loaded, the model name, the port, the house-edge constant (0 gives the fair payout), and the game rules (starting money, minimum wager, stretch length, jump window, money cap).
 - `bridgesView.h` sends the DP table, the recursion tree, and the survival probability and money over time to BRIDGES when the game ends.
 - `index.html` and `style.css` hold the page layout and styling.
-- The build and setup files (`backend/CMakeLists.txt`, `backend/build.sh`, `.devcontainer/`) are also AI assisted.
+- The build and setup files (`backend/CMakeLists.txt`, `.devcontainer/`) are also AI assisted.
 
 ### Where It Runs
 The game will run on a GitHub Codespace or on a local server.
